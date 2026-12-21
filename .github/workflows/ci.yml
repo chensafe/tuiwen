@@ -12,9 +12,11 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Configure SHA-256 Git repository support
-        run: git config --global init.defaultObjectFormat sha256
       - uses: actions/checkout@v5
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: init.defaultObjectFormat
+          GIT_CONFIG_VALUE_0: sha256
         with:
           ref: ${{ github.ref }}
       - uses: actions/setup-node@v5
