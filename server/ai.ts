@@ -1,4 +1,4 @@
-import {photoNotes,type DraftInput,type PhotoNotes,type recognitionInput} from '../src/contracts'
+import {photoNotes,type DraftInput,type PhotoNotes,type recognitionInput} from '../src/contracts.js'
 import {mkdir,readFile,rename,rm,writeFile} from 'node:fs/promises'
 import {homedir} from 'node:os'
 import {dirname,join} from 'node:path'
@@ -8,11 +8,11 @@ import {z} from 'zod'
 const project=createHash('sha256').update(process.cwd()).digest('hex').slice(0,16)
 const configFile=join(homedir(),'.qingjian',`ai-${project}.json`)
 const schema=z.object({url:z.string().trim().max(2048),model:z.string().trim().min(1).max(256),key:z.string().trim().max(4096).regex(/^[!-~]*$/)})
-type Config=z.infer<typeof schema>
+export type Config=z.infer<typeof schema>&{transport?:(url:string,init:{method:string;redirect:'error';headers:Record<string,string>;body:string;signal:AbortSignal})=>Promise<{status:number;ok:boolean;json():Promise<any>}>}
 export class AIError extends Error {}
 export class InvalidModelJSON extends AIError {}
 
-function endpoint(value:string){
+export function endpoint(value:string){
  let url:URL
  try{url=new URL(value)}catch{throw new AIError('请填写完整的 API 地址。')}
  if(url.username||url.password||url.search||url.hash)throw new AIError('接口地址不能包含账号、密钥、查询参数或片段。')
@@ -84,7 +84,7 @@ export async function recognizePhotos(config:Config,{photos}:z.infer<typeof reco
  return notes
 }
 export async function chat(config:Config,system:string,user:string|MessagePart[],signal:AbortSignal){
- const r=await fetch(config.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.key}`},body:JSON.stringify({model:config.model,messages:[{role:'system',content:system},{role:'user',content:user}],response_format:{type:'json_object'}}),signal})
+ const r=await (config.transport??fetch)(config.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.key}`},body:JSON.stringify({model:config.model,messages:[{role:'system',content:system},{role:'user',content:user}],response_format:{type:'json_object'}}),signal})
  if([401,403].includes(r.status))throw new AIError('认证失败，请检查 API 密钥和模型权限。')
  if(r.status===429)throw new AIError('调用受限，请检查服务额度或稍后重试。')
  if(!r.ok&&Array.isArray(user)&&[400,413,415,422].includes(r.status))throw new AIError('模型未接受图片，请换用支持多图的视觉模型，或手动填写名称和画面描述。')

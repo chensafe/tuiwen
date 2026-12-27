@@ -1,0 +1,105 @@
+// @vitest-environment node
+import {beforeEach,afterEach,expect,it,vi} from 'vitest'
+import {mkdtempSync,rmSync,readFileSync,cpSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import type {FastifyInstance} from 'fastify'
+import {createApp} from '../server/app'
+
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+const start=(dir:string)=>createApp({STUDIO_DATA_DIR:dir,UNIFIED_AUTH_BASE_URL:'http://auth.example',STUDIO_AI_ALLOWED_ORIGINS:'http://model.example,http://other.example',STUDIO_AI_ENCRYPTION_KEY:'a4'.repeat(32),STUDIO_AI_KEY:'must-not-use',STUDIO_UPLOAD_PROVIDER:'qiniu',STUDIO_QINIU_ACCESS_KEY:'test',STUDIO_QINIU_SECRET_KEY:'test',STUDIO_QINIU_BUCKET:'test',STUDIO_QINIU_DOMAIN:'https://img.example'})
+let app:FastifyInstance,root:string,dir:string,valid=true
+const fetcher=vi.fn(async (input:URL|string,init?:RequestInit)=>{
+ const url=new URL(input)
+ if(url.host==='auth.example'){
+  if(url.pathname.endsWith('/login')){
+   const body=JSON.parse(String(init?.body))
+   return Response.json(body.password==='demo'?{code:200,data:{name:'测试 '+body.studentId,token:'mock+'+body.studentId}}:{code:401})
+  }
+  if(url.pathname.endsWith('/validation-token'))return Response.json({code:200,data:valid})
+  return Response.json({code:200,data:Number(url.searchParams.get('token')?.slice(5))})
+ }
+ if(url.hostname.endsWith('qiniuapi.com'))return Response.json({hash:'test-etag'})
+ return Response.json({choices:[{message:{content:JSON.stringify(JSON.parse(String(init?.body)).messages[1].content==='测试连接'?{ok:true}:{blocks:[{id:'b1',role:'paragraph'}]})}}]})
+})
+beforeEach(async()=>{
+ root=mkdtempSync(join(tmpdir(),'qingjian-test-'));dir=join(root,'data');valid=true
+ vi.stubGlobal('fetch',fetcher.mockClear());app=await start(dir)
+})
+afterEach(async()=>{vi.useRealTimers();vi.unstubAllGlobals();await app.close();rmSync(root,{recursive:true,force:true})})
+const client={'x-studio-client':'1'}
+const login=(studentId='1001',password='demo')=>app.inject({method:'POST',url:'/api/auth/login',headers:client,payload:{studentId,password}})
+async function session(id='1001'){
+ const response=await login(id)
+ expect(response.statusCode).toBe(200)
+ return {...client,cookie:String(response.headers['set-cookie']).split(';')[0],'x-studio-workspace':response.json().workspace}
+}
+const draft={title:'私人草稿',doc:{type:'doc',attrs:{design:{}},content:[{type:'paragraph',content:[{type:'text',text:'正文'}]}]},original:'',cover:{layout:'minimal'},photos:[]}
+async function asset(headers:Record<string,string>,mime='image/png'){
+ const boundary='qingjian-test-boundary'
+ const payload=Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="test.png"\r\nContent-Type: ${mime}\r\n\r\n`),png,Buffer.from(`\r\n--${boundary}--\r\n`)])
+ return app.inject({method:'POST',url:'/api/assets',headers:{...headers,'content-type':`multipart/form-data; boundary=${boundary}`},payload})
+}
+it('登录、退出、来源限制、会话复验和跨标签账号围栏',async()=>{
+ expect((await app.inject('/api/drafts')).statusCode).toBe(401)
+ expect((await login('1001','wrong')).statusCode).toBe(401)
+ const a=await session(),b=await session('1002')
+ const fenced={...a,cookie:b.cookie}
+ expect((await app.inject({url:'/api/drafts',headers:fenced})).headers['x-studio-session-changed']).toBe('1')
+ expect((await app.inject({method:'POST',url:'/api/drafts',headers:{...a,origin:'http://other.example'},payload:draft})).statusCode).toBe(403)
+ expect((await app.inject({method:'POST',url:'/api/auth/logout',headers:a,payload:{}})).statusCode).toBe(200)
+ expect((await app.inject({url:'/api/drafts',headers:a})).statusCode).toBe(401)
+ vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(Date.now()+301000);valid=false
+ expect((await app.inject({url:'/api/drafts',headers:b})).statusCode).toBe(401)
+})
+it('草稿和原图按账号隔离，版本冲突不覆盖，备份后可在新实例恢复',async()=>{
+ const a=await session(),b=await session('1002')
+ const img=await asset(a)
+ expect(img.statusCode).toBe(201)
+ expect((await asset(a)).json().id).toBe(img.json().id)
+ expect((await asset(a,'image/jpeg')).statusCode).toBe(400)
+ const {url,id:assetId}=img.json()
+ const data={...draft,photos:[{id:'P1',description:'图',src:url}]}
+ const create=(headers:Record<string,string>)=>app.inject({method:'POST',url:'/api/drafts',headers,payload:data})
+ expect((await create(b)).statusCode).toBe(404)
+ const created=await create(a);expect(created.statusCode).toBe(201)
+ const {id,version}=created.json(),endpoint='/api/drafts/'+id
+ expect((await app.inject({url:endpoint,headers:b})).statusCode).toBe(404)
+ expect((await app.inject({url,headers:b})).statusCode).toBe(404)
+ expect((await app.inject({method:'POST',url:'/api/images',headers:b,payload:{assetId}})).statusCode).toBe(404)
+ expect(fetcher.mock.calls.filter(([u])=>String(u).includes('qiniu'))).toHaveLength(0)
+ const exported=await app.inject({method:'POST',url:'/api/images',headers:a,payload:{assetId}})
+ expect(exported.json().url).toMatch(/^https:\/\/img\.example\/qingjian\/sha256\//)
+ const update=(headers:Record<string,string>,title:string)=>app.inject({method:'PUT',url:endpoint,headers,payload:{...data,title,expectedVersion:version}})
+ expect((await update(b,'不应该保存')).statusCode).toBe(404)
+ expect((await update(a,'第一台保存')).statusCode).toBe(200)
+ expect((await update(a,'第二台过期')).statusCode).toBe(409)
+ const list=await app.inject({url:'/api/drafts',headers:a})
+ expect(list.json().items[0]).not.toHaveProperty('doc')
+ await app.close();const copy=join(root,'restored');cpSync(dir,copy,{recursive:true});app=await start(copy)
+ expect((await app.inject({url:endpoint,headers:a})).statusCode).toBe(401)
+ const resumed=await session()
+ expect((await app.inject({url:endpoint,headers:resumed})).json()).toMatchObject({title:'第一台保存',photos:data.photos,version:2})
+ expect((await app.inject({url,headers:resumed})).rawPayload).toEqual(png)
+})
+it('个人模型按当前用户调用，密钥不回显、更换地址不能沿用、清除不回退',async()=>{
+ const a=await session(),b=await session('1002')
+ const action=(headers:Record<string,string>,payload:object)=>app.inject({method:'POST',url:'/api/ai-settings',headers,payload})
+ const calls=(headers:Record<string,string>)=>app.inject({method:'POST',url:'/api/layout',headers,payload:{blocks:[{id:'b1',text:'正文'}]}})
+ expect((await calls(a)).statusCode).toBe(503)
+ const key='A-test-key-plaintext',url='http://model.example/v1',model='model-a'
+ expect((await action(a,{action:'test',url,model,key})).json()).toEqual({ok:true})
+ expect((await action(a,{action:'read'})).json().ready).toBe(false)
+ const result=await action(a,{action:'save',url,model,key});expect(result.json().ready).toBe(true);expect(result.body).not.toContain(key)
+ expect((await action(a,{action:'save',url:'http://other.example/v1',model,key:''})).statusCode).toBe(400)
+ expect((await action(a,{action:'save',url:'http://127.0.0.1/v1',model,key})).statusCode).toBe(400)
+ expect((await action(b,{action:'save',url:'http://other.example/v1',model:'model-b',key:'B-test-key'})).statusCode).toBe(200)
+ expect((await calls(a)).statusCode).toBe(200)
+ expect(fetcher.mock.lastCall?.[1]?.headers).toHaveProperty('Authorization','Bearer '+key)
+ expect((await calls(b)).statusCode).toBe(200)
+ expect(fetcher.mock.lastCall?.[1]?.headers).toHaveProperty('Authorization','Bearer B-test-key')
+ expect(readFileSync(join(dir,'studio.sqlite-wal')).includes(Buffer.from(key))).toBe(false)
+ expect((await action(a,{action:'reset'})).json().ready).toBe(false)
+ expect((await calls(a)).statusCode).toBe(503)
+ expect((await action(b,{action:'read'})).json().model).toBe('model-b')
+})

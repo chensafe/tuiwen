@@ -30,7 +30,7 @@ async function toDataUrl(src:string):Promise<string>{
  * 复制富文本前处理图片：同一地址只转存一次，并覆盖 img、SVG image 和内联背景图。
  * 失败的图片不会被伪装成成功，调用方可据此阻止复制并提示用户。
  */
-export async function prepareRichTextForCopy(html:string,upload:ImageUploader):Promise<PreparedRichText>{
+export async function prepareRichTextForCopy(html:string,upload:ImageUploader,isPrivate?:(src:string)=>boolean):Promise<PreparedRichText>{
  const root=document.createElement('div')
  root.innerHTML=html
  const cache=new Map<string,Promise<string|null>>()
@@ -42,7 +42,7 @@ export async function prepareRichTextForCopy(html:string,upload:ImageUploader):P
   if(cache.has(src))return cache.get(src)!
   const task=(async()=>{
    try{
-    const publicUrl=await upload(await toDataUrl(src))
+    const publicUrl=await upload(isPrivate?.(src)?src:await toDataUrl(src))
     if(!/^https?:\/\//i.test(publicUrl))throw Error('图床没有返回公开地址')
     uploaded++
     return publicUrl
@@ -104,8 +104,10 @@ export async function copyRichText(html: string, text: string): Promise<void> {
   const box = document.createElement('div')
   box.contentEditable = 'true'
   box.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;'
-  box.innerHTML = html
-  document.body.append(box)
+  if(html)box.innerHTML=html
+  else box.textContent=text
+  const target=document.querySelector('dialog[open]')||document.body
+  target.append(box)
   const range = document.createRange()
   range.selectNodeContents(box)
   const sel = window.getSelection()
