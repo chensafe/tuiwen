@@ -1,5 +1,5 @@
 import {z} from 'zod'
-import {legible} from './vendor/core/color'
+import {legible} from './vendor/core/color.js'
 export const maxPhotos=40
 export const maxPreviewLength=650000
 export const recognitionBatchSize=4

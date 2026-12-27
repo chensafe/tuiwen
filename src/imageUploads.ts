@@ -2,6 +2,8 @@ import {sha256} from '@noble/hashes/sha256'
 import {bytesToHex} from '@noble/hashes/utils'
 import {get,set} from 'idb-keyval'
 import {useEffect,useRef,useState} from 'react'
+import {assetPath} from './draftStorage'
+import {imageSettings,post} from './studioApi'
 import type {Editor} from '@tiptap/core'
 
 const pending=new Map<string,Promise<string>>()
@@ -11,7 +13,7 @@ const imagePattern=/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}
 export function bodyImages(root:Element,urls?:ReadonlyMap<string,string>){
  const found=new Set<string>()
  function resolve(src:string){
-  if(!imagePattern.test(src))return src
+  if(!imagePattern.test(src)&&!assetPath.test(src))return src
   found.add(src)
   return urls?.get(src)||src
  }
@@ -23,8 +25,8 @@ export function bodyImages(root:Element,urls?:ReadonlyMap<string,string>){
    if(next!==src)el.setAttribute(attr,next)
   }
   const style=el.getAttribute('style')
-  if(style?.includes('data:image/')){
-   const next=style.replace(/url\(\s*(['"]?)(data:image\/[^'")]+)\1\s*\)/gi,(match,_,src)=>{
+  if(style&&/(data:image\/|\/api\/assets\/)/.test(style)){
+   const next=style.replace(/url\(\s*(['"]?)((?:data:image\/|\/api\/assets\/)[^'")]+)\1\s*\)/gi,(match,_,src)=>{
     const url=resolve(src)
     return url===src?match:`url("${url}")`
    })
@@ -35,6 +37,7 @@ export function bodyImages(root:Element,urls?:ReadonlyMap<string,string>){
 }
 
 async function imageRequest(path:string,data:object){
+ if(imageSettings())return (await post(path.slice(5),data)).url
  const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
  const result=await response.json()
  if(!response.ok)throw Error(result.error||'图片处理失败')
@@ -42,22 +45,30 @@ async function imageRequest(path:string,data:object){
 }
 
 export async function uploadImage(image:string,stillNeeded=()=>true):Promise<string>{
+ const config=imageSettings(),assetId=assetPath.exec(image)?.[1]
+ const valid=()=>stillNeeded()&&(!config||imageSettings()?.workspace===config.workspace)
+ if(assetId){
+  if(!valid())throw Error('已取消上传')
+  const url=new URL(await imageRequest('/api/images',{assetId}))
+  if(url.protocol!=='https:')throw Error('图床没有返回 HTTPS 地址')
+  return url.href
+ }
  if(!imagePattern.test(image))throw Error('图片格式不受支持')
  const binary=atob(image.slice(image.indexOf(',')+1))
  const bytes=new Uint8Array(binary.length)
  for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i)
  const hash=bytesToHex(sha256(bytes))
- const key=`image-upload:${import.meta.env.IMAGE_TARGET}:${hash}`
- const qiniu=import.meta.env.IMAGE_PROVIDER==='qiniu'
+ const key=`image-upload:${config?.owner??'local'}:${config?.imageTarget??import.meta.env.IMAGE_TARGET}:${hash}`
+ const qiniu=(config?.imageProvider??import.meta.env.IMAGE_PROVIDER)==='qiniu'
  const cached=await get<string>(key).catch(()=>undefined)
  if(!qiniu&&cached?.startsWith('https://'))return cached
- if(!stillNeeded())throw Error('已取消上传')
+ if(!valid())throw Error('已取消上传')
  const active=pending.get(key)
  if(active)return active
  const request=(async()=>{
   const mime=image.slice(5,image.indexOf(';'))
   const found=qiniu?await imageRequest('/api/images/lookup',{hash,mime,cached}):null
-  if(found===null&&!stillNeeded())throw Error('已取消上传')
+  if(found===null&&!valid())throw Error('已取消上传')
   const url=new URL(found===null?await imageRequest('/api/images',{image}):found)
   if(url.protocol!=='https:')throw Error('图床没有返回 HTTPS 地址')
   if(cached!==url.href)await set(key,url.href).catch(()=>{})

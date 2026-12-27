@@ -1,7 +1,7 @@
 import {z} from 'zod'
-import {chat,writingMessage,InvalidModelJSON,AIError} from './ai'
-import {accent,decoration,ornament,photoFrame,omitMissing,verifyDraft,type DraftInput,type Review} from '../src/contracts'
-import {cardFormats,componentRule,photoRule,type CardKind,type Scene} from '../src/prompts'
+import {chat,writingMessage,InvalidModelJSON,AIError} from './ai.js'
+import {accent,decoration,ornament,photoFrame,omitMissing,verifyDraft,type DraftInput,type Review} from '../src/contracts.js'
+import {cardFormats,componentRule,photoRule,type CardKind,type Scene} from '../src/prompts.js'
 
 // 一个栏目只填一组文字，不让模型生成编辑器节点或指定素材库地址。
 export function writingPrompt(scene:Scene,input:DraftInput){

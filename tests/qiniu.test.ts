@@ -1,38 +1,38 @@
 // @vitest-environment node
-import {Readable} from 'node:stream'
 import {createHash,createHmac} from 'node:crypto'
+import Fastify,{type FastifyInstance} from 'fastify'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
-import {loadEnv,type ViteDevServer} from 'vite'
-import {api} from '../server/api'
+import {installAPI} from '../server/api'
+import type {installAuth} from '../server/auth'
+import type {Store} from '../server/store'
+import type {personalModels} from '../server/personalAI'
 
-vi.mock('vite',()=>({loadEnv:vi.fn()}))
 const config={STUDIO_UPLOAD_PROVIDER:'qiniu',STUDIO_QINIU_ACCESS_KEY:'demo-ak',STUDIO_QINIU_SECRET_KEY:'demo-sk',STUDIO_QINIU_BUCKET:'demo-bucket',STUDIO_QINIU_DOMAIN:'https://img.example.com/',STUDIO_UPLOAD_URL:'https://custom.example.com/'}
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const hash=createHash('sha256').update(Buffer.from(png.split(',')[1],'base64')).digest('hex')
 const keyPath=`qingjian/sha256/${hash}.png`
 const lookup={hash,mime:'image/png'}
 const http=vi.fn()
+const apps:FastifyInstance[]=[]
 beforeEach(()=>{vi.stubGlobal('fetch',http.mockReset())})
-afterEach(()=>vi.unstubAllGlobals())
+afterEach(async()=>{await Promise.all(apps.splice(0).map(app=>app.close()));vi.unstubAllGlobals()})
 
 function images(env:Record<string,string>){
- vi.mocked(loadEnv).mockReturnValue(env)
- const use=vi.fn()
- api({config:{mode:'test'},middlewares:{use}} as unknown as ViteDevServer)
- const handler=use.mock.calls[0][1]
+ const app=Fastify()
+ apps.push(app)
+ const auth={requireSession:async()=>({user:{id:1}}),limit:()=>{},active:()=>true} as unknown as ReturnType<typeof installAuth>
+ installAPI(app,env,{} as Store,auth,{} as ReturnType<typeof personalModels>)
  return async(image=png,query?:object)=>{
-  const req=Object.assign(Readable.from([JSON.stringify(query??{image})]),{method:'POST',url:query?'/images/lookup':'/images',socket:{remoteAddress:'127.0.0.1'},headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'}})
-  const res={statusCode:0,setHeader:vi.fn(),end:vi.fn()}
-  await handler(req,res)
-  return {status:res.statusCode,body:JSON.parse(res.end.mock.calls[0][0])}
+  const res=await app.inject({method:'POST',url:query?'/api/images/lookup':'/api/images',payload:query??{image}})
+  return {status:res.statusCode,body:res.json()}
  }
 }
 
 it('使用限时、限定对象的七牛凭证和原图上传，只返回绑定域名地址',async()=>{
- http.mockImplementation(async(_url:string,{body}:{body:FormData})=>Response.json({key:body.get('key')}))
+ http.mockImplementation(async(_url:string,{body}:{body:FormData})=>body?Response.json({key:body.get('key')}):{status:612})
  const result=await images(config)()
  expect(result.status).toBe(200)
- const [url,{body}]=http.mock.calls[0]
+ const [url,{body}]=http.mock.calls[1]
  expect(url).toBe('https://up.qiniup.com/')
  const key=body.get('key')
  expect(key).toBe(keyPath)
@@ -59,18 +59,18 @@ it('缺少密钥、域名错误或图片格式不支持时不上传，也不回�
 
 it('指定区域上传，拒绝上游错误和不匹配的对象名',async()=>{
  const send=images({...config,STUDIO_QINIU_REGION:'z1'})
- http.mockResolvedValueOnce(new Response('',{status:403})).mockResolvedValueOnce(Response.json({key:'other'}))
+ http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce(new Response('',{status:403})).mockResolvedValueOnce({status:612}).mockResolvedValueOnce(Response.json({key:'other'}))
  expect((await send()).status).toBe(502)
  expect((await send()).status).toBe(502)
- expect(http.mock.calls.map(([url])=>url)).toEqual(['https://up-z1.qiniup.com/','https://up-z1.qiniup.com/'])
+ expect(http.mock.calls.filter(([url])=>url.startsWith('https://up-')).map(([url])=>url)).toEqual(['https://up-z1.qiniup.com/','https://up-z1.qiniup.com/'])
 })
 
 it('支持一篇 40 张图片逐张转存',async()=>{
  const send=images({...config,STUDIO_QINIU_REGION:'cn-east-2'})
- http.mockImplementation(async(_url:string,{body}:{body:FormData})=>Response.json({key:body.get('key')}))
+ http.mockImplementation(async(_url:string,{body}:{body:FormData})=>body?Response.json({key:body.get('key')}):{status:612})
  for(let i=0;i<40;i++)expect((await send()).status).toBe(200)
- expect(http).toHaveBeenCalledTimes(40)
- expect(http.mock.calls[0][0]).toBe('https://up-cn-east-2.qiniup.com/')
+ expect(http).toHaveBeenCalledTimes(80)
+ expect(http.mock.calls[1][0]).toBe('https://up-cn-east-2.qiniup.com/')
 })
 
 it('未选择七牛时保留原自定义 JSON 上传接口',async()=>{
@@ -122,8 +122,8 @@ it('旧版随机地址仅允许查询当前域名下的历史图片',async()=>{
 
 it('并发写入收到 614 时复查成功才复用，不覆盖对象',async()=>{
  const send=images(config)
- http.mockResolvedValueOnce({status:614}).mockResolvedValueOnce(Response.json({hash:'etag'}))
+ http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce({status:614}).mockResolvedValueOnce(Response.json({hash:'etag'}))
  expect((await send()).body.url).toBe(config.STUDIO_QINIU_DOMAIN+keyPath)
- http.mockResolvedValueOnce({status:614}).mockResolvedValueOnce({status:612})
+ http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce({status:614}).mockResolvedValueOnce({status:612})
  expect((await send()).status).toBe(502)
 })

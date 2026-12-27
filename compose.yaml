@@ -1,0 +1,23 @@
+services:
+  studio:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      STUDIO_HOST: 0.0.0.0
+      STUDIO_PORT: 3000
+      STUDIO_DATA_DIR: /app/data
+    ports:
+      - "${STUDIO_BIND_IP:-127.0.0.1}:${STUDIO_PUBLIC_PORT:-3000}:3000"
+    volumes:
+      - type: bind
+        source: ${STUDIO_HOST_DATA_DIR:-./data}
+        target: /app/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3

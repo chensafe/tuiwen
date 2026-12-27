@@ -1,5 +1,7 @@
 import {useEffect,useRef,useState,type Dispatch,type SetStateAction} from 'react'
 import {post} from './Panels'
+import {uploadAsset} from './draftStorage'
+import {workspaceSignal} from './studioApi'
 import {Images,Trash2} from 'lucide-react'
 import {maxPhotos,maxPreviewLength,recognitionBatchSize,type PhotoNotes,type LocalPhoto,type DraftInput,type WritingDocument,type Review} from './contracts'
 
@@ -15,7 +17,9 @@ export async function readMaterials(files:File[],existing:LocalPhoto[],previous:
  const photos=[...existing],documents=[...previous]
  let nextDoc=Math.max(0,...documents.map(d=>Number(d.id.slice(1))))+1
  let next=Math.max(0,...photos.map(p=>Number(p.id.slice(1))))+1
+ const scope=workspaceSignal()
  for(const f of files){
+  scope.throwIfAborted()
   if(isDocument(f)){
    if(f.size>150000)throw Error('文字文件过大，请节选后添加。')
    const text=(await f.text()).trim()
@@ -23,13 +27,7 @@ export async function readMaterials(files:File[],existing:LocalPhoto[],previous:
    documents.push({id:'D'+nextDoc++,name:f.name,text});continue
   }
   if(!/^image\/(jpeg|png|webp|gif)$/.test(f.type)||f.size>7*1024*1024)throw Error('请选择单张不超过 7 MB 的 JPG、PNG、WebP、GIF，或 TXT、Markdown 文稿。')
-  const src=await new Promise<string>((resolve,reject)=>{
-   const reader=new FileReader()
-   reader.onload=()=>resolve(String(reader.result))
-   reader.onerror=()=>reject(Error('图片读取失败，请重新选择。'))
-   reader.readAsDataURL(f)
-  })
-  try{await loadImage(src)}catch{throw Error(`无法打开 ${f.name}，请检查图片文件。`)}
+  const src=await uploadAsset(f)
   photos.push({id:'P'+next++,description:'',src})
  }
  return {photos,documents}

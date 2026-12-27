@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {createPortal} from 'react-dom'
+import {workspaceSignal} from './studioApi'
 import {Sparkles} from 'lucide-react'
 import type {Editor} from '@tiptap/core'
 import type {LocalPhoto,WritingDocument} from './contracts'
@@ -15,7 +15,7 @@ export function MaterialEdit(props:Props){
  const [open,setOpen]=useState(false)
  if(!editModes(props.spec).length)return <small>此素材没有可供 AI 调整的文字或样式。</small>
  return <><button className="outline" disabled={props.resources.locked} onClick={()=>setOpen(true)}><Sparkles/>AI 改写组件</button>
- {open&&createPortal(<EditDialog {...props} close={()=>setOpen(false)}/>,document.body)}</>
+ {open&&<EditDialog {...props} close={()=>setOpen(false)}/>}</>
 }
 function EditDialog({editor,spec,resources,close}:Props&{close:()=>void}){
  const {title,photos,documents,vision}=resources
@@ -31,6 +31,7 @@ function EditDialog({editor,spec,resources,close}:Props&{close:()=>void}){
  const canPick=action!=='仅调整样式'&&slots>0
  function render(m:Material){return renderMaterial(m,style.primary,style.fontSize)}
  async function generate(){
+  const signal=workspaceSignal()
   wait(true);report('')
   try{
    if(editor.state.doc!==target.doc||spec!==target.spec)throw Error('组件已经变化，请关闭后重新打开。')
@@ -38,8 +39,8 @@ function EditDialog({editor,spec,resources,close}:Props&{close:()=>void}){
    const selectedPhotos=include?photos:[]
    const prompt=JSON.stringify({要求:request.trim(),组件:describeMaterial(spec,action,style.primary),上下文:context?nearbyText(editor,title):undefined})
    const input=await draftRequest(prompt,selectedPhotos,include&&vision,docs?documents.filter(d=>d.text.trim()):[])
-   if(!active.current)return
-   const result=await post('material-edit',{action,input})
+   if(!active.current||signal.aborted)return
+   const result=await post('material-edit',{action,input},signal)
    if(!active.current)return
    const next=reviseMaterial(spec,action,result,selectedPhotos)
    const html=render(next)

@@ -2,8 +2,7 @@ import {AISettings} from './AISettings'
 import {createRoot} from 'react-dom/client'
 import {useEffect,useRef,useState,type DragEvent} from 'react'
 import {EditorContent,useEditor,type JSONContent,type Editor} from '@tiptap/react'
-import {get,entries,setMany} from 'idb-keyval'
-import {Feather,Layers,LayoutTemplate,Sparkles,Image as Photo,FolderOpen,FileInput,Undo2,Redo2,CheckCheck,ClipboardCheck,Smartphone,Copy,Bold,Italic,Underline,AlignLeft,AlignCenter,AlignRight,List,Quote,RemoveFormatting,GripVertical,Plus,PanelRight,FilePlus,Upload,ArrowUp,ArrowDown,Trash2} from 'lucide-react'
+import {Feather,Layers,LayoutTemplate,Sparkles,Image as Photo,FolderOpen,FileInput,Undo2,Redo2,CheckCheck,ClipboardCheck,Smartphone,Copy,Bold,Italic,Underline,AlignLeft,AlignCenter,AlignRight,List,Quote,RemoveFormatting,GripVertical,Plus,PanelRight,FilePlus,Upload,ArrowUp,ArrowDown,Trash2,LogOut} from 'lucide-react'
 import {Library,Templates,IconBtn,Inspector,Covers,defaultCover,Modal,Toast,notify,post,insert,insertSpec} from './Panels'
 import {extensions,parseArticle,selected,move,focusBlock,paragraph,applyLayout,layoutSource,exportBody} from './document'
 import {registry,sanitize,localizeExample} from './materials'
@@ -14,9 +13,11 @@ import {WritingMaterials,MaterialReview,readMaterials,draftRequest,usePhotoRecog
 import {scenes,instruction,buildPrompt} from './prompts'
 import {composeArticle} from './composeArticle'
 import {useImageUploads,uploadImage} from './imageUploads'
+import {WorkspaceGate} from './WorkspaceGate'
+import {ApiError,imageSettings,workspaceSignal,type Identity} from './studioApi'
+import {assetPath,listDrafts,openDraft,persistDraft,uploadAsset,type Draft,type DraftSummary} from './draftStorage'
 import './styles.css'
 
-type Draft={autoUpload?:boolean;documents?:WritingDocument[];photos?:LocalPhoto[];writing?:string;id:string;title:string;doc:JSONContent;cover:typeof defaultCover;original:string;updated:number}
 function id(){return typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)+'-'+Math.random().toString(36).slice(2)}
 function draft(title:string,content:JSONContent[],design=initialStyle,original=''):Draft{return {id:id(),title,doc:{type:'doc',attrs:{design},content},cover:defaultCover,original,updated:Date.now()}}
 function sample(id:string){const t=templates.find(t=>t.id===id)!;const content=parseArticle(localizeExample(t.content));const heading=content.findIndex(n=>n.type==='heading'&&n.attrs?.level===1);const title=heading>=0?content.splice(heading,1)[0].content?.map(n=>n.text).join(''):null;return draft(id==='campus-event'?exampleTitle:title||t.name,content,styleFor(id))}
@@ -32,9 +33,10 @@ function Toolbar({e,image}:{e:Editor;image:()=>void}){
  {['left','center','right'].map((a,i)=>{const Icon=[AlignLeft,AlignCenter,AlignRight][i];return <IconBtn key={a} name={['左对齐','居中','右对齐'][i]} active={e.isActive({textAlign:a})} onClick={()=>chain().setTextAlign(a).run()}><Icon/></IconBtn>})}<i/>
  <IconBtn name="列表" onClick={()=>chain().toggleBulletList().run()}><List/></IconBtn><IconBtn name="引用" onClick={()=>chain().toggleBlockquote().run()}><Quote/></IconBtn><IconBtn name="插入图片" onClick={image}><Photo/></IconBtn><IconBtn name="清除格式" onClick={()=>chain().unsetAllMarks().clearNodes().run()}><RemoveFormatting/></IconBtn></div>
 }
-function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
- const [title,setTitle]=useState(initial.title),[cover,setCover]=useState(initial.cover),[status,setStatus]=useState('保存中'),[tab,setTab]=useState(window.innerWidth<=830?-1:0),[aside,setAside]=useState(false)
- const [modal,show]=useState(''),[result,setResult]=useState<ReturnType<typeof exportBody>>(),[drafts,setDrafts]=useState<Draft[]>([]),[copying,setCopying]=useState(false)
+function Work({initial,switchTo,identity,logout,suspended}:{initial:Draft;switchTo:(d:Draft)=>void;identity:Identity;logout:()=>Promise<void>;suspended:boolean}){
+ const [title,setTitle]=useState(initial.title),[cover,setCover]=useState(initial.cover),[status,setStatus]=useState(initial.version?'已保存':'未保存'),[tab,setTab]=useState(window.innerWidth<=830?-1:0),[aside,setAside]=useState(false)
+ const [modal,show]=useState(''),[result,setResult]=useState<ReturnType<typeof exportBody>>(),[drafts,setDrafts]=useState<DraftSummary[]>([]),[copying,setCopying]=useState(false)
+ const [more,setMore]=useState(false),[navigation,setNavigation]=useState(false),[conflict,setConflict]=useState(false)
  const [autoUpload,setAutoUpload]=useState(!!initial.autoUpload),[confirmed,confirmUploads]=useState(!!initial.autoUpload)
  const [source,setSource]=useState(''),[mdMode,markdown]=useState(false),[prompt,setPrompt]=useState(initial.writing||''),[busy,setBusy]=useState(false),[error,setError]=useState('')
  const [photos,setPhotos]=useState<LocalPhoto[]>(initial.photos||[]),[vision,allowVision]=useState(false),[reading,setReading]=useState(false)
@@ -51,15 +53,15 @@ function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
  const template=custom||instruction(scene)
  function chooseScene(name:string){
   setScene(scenes.find(x=>x.name===name)!)
-  try{setCustom(localStorage.getItem('writing:'+name)||'')}catch{setCustom('')}
+  try{setCustom(localStorage.getItem(`writing:${identity.user.id}:${name}`)||'')}catch{setCustom('')}
   propose(null);setError('')
  }
  useEffect(()=>chooseScene(scenes[0].name),[])
  function saveTemplate(value:string){
   const next=value===instruction(scene)?'':value
   try{
-   if(next)localStorage.setItem('writing:'+scene.name,next)
-   else localStorage.removeItem('writing:'+scene.name)
+   if(next)localStorage.setItem(`writing:${identity.user.id}:${scene.name}`,next)
+   else localStorage.removeItem(`writing:${identity.user.id}:${scene.name}`)
   }catch{notify('浏览器未能保存提示词，本次仍可使用')}
   setCustom(next);setEditing(null);propose(null)
  }
@@ -67,24 +69,90 @@ function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
  const file=useRef<HTMLInputElement>(null),replace=useRef(false),paper=useRef<HTMLDivElement>(null),[hover,setHover]=useState<{index:number;top:number}|null>(null)
  const [version,update]=useState(0),[width,setWidth]=useState(375)
  const firstText=initial.doc.content?.findIndex(n=>n.type==='paragraph'||n.type==='heading')??-1
- const e=useEditor({extensions,content:initial.doc,shouldRerenderOnTransaction:true,editorProps:{attributes:{class:'wx-root',spellcheck:'false','aria-label':'编辑正文'},transformPastedHTML:s=>sanitize(s),handlePaste:(_,evt)=>{const img=evt.clipboardData?.files[0];if(img?.type.startsWith('image/')){readImage(img,false);return true}return false}},onCreate:({editor})=>{let first=-1;editor.state.doc.forEach((node,pos)=>{if(first===-1&&node.isTextblock)first=pos+1});if(firstText!==-1&&first>0)editor.commands.setTextSelection(first)},onUpdate:()=>update(v=>v+1)})!
+ const e=useEditor({extensions,content:initial.doc,shouldRerenderOnTransaction:true,editorProps:{attributes:{class:'wx-root',spellcheck:'false','aria-label':'编辑正文'},transformPastedHTML:s=>sanitize(s),handlePaste:(_,evt)=>{const img=evt.clipboardData?.files[0];if(img?.type.startsWith('image/')){readImage(img,false);return true}return false}},onCreate:({editor})=>{let first=-1;editor.state.doc.forEach((node,pos)=>{if(first===-1&&node.isTextblock)first=pos+1});if(firstText!==-1&&first>0)editor.commands.setTextSelection(first)},onUpdate:({transaction})=>{if(transaction.getMeta('addToHistory')!==false)update(v=>v+1)}})!
  const style=e.state.doc.attrs.design as ArticleStyle
- const {urls,progress,retry}=useImageUploads(e,autoUpload&&confirmed,version)
+ const {urls,progress,retry}=useImageUploads(e,!suspended&&autoUpload&&confirmed,version)
  const uploadToggle=<label><input type="checkbox" checked={autoUpload} onChange={ev=>setAutoUpload(ev.target.checked)}/> 确认 AI 稿件后自动上传正文图片</label>
  const snapshot=():Draft=>({...initial,autoUpload:autoUpload&&confirmed,title,cover,photos,documents,writing:prompt,doc:e.getJSON(),updated:Date.now()})
- const save=async()=>{setStatus('保存中');const d=snapshot();try{await setMany([['current',d.id],['article:'+d.id,d]]);setStatus('已保存');return true}catch{setStatus('保存失败');return false}}
- useEffect(()=>{setStatus('保存中');const t=setTimeout(save,350);const flush=()=>{void save()};window.addEventListener('pagehide',flush);return()=>{clearTimeout(t);window.removeEventListener('pagehide',flush)}},[title,version,cover,photos,documents,prompt,autoUpload,confirmed])
- useEffect(()=>{if(tab===5)entries<string,Draft>().then(all=>setDrafts(all.filter(([k,d])=>k.startsWith('article:')&&d.id!==initial.id).map(([,d])=>d).sort((a,b)=>b.updated-a.updated)))},[tab])
- async function open(d:Draft){if(await save()){await setMany([['article:'+d.id,d],['current',d.id]]);switchTo(d)}else notify('保存失败，请先下载备份')}
- function readImage(f:File,swap:boolean){if(!/^image\/(jpeg|png|gif|webp)$/.test(f.type)||f.size>7500000){notify('请选择 7 MB 以内的 JPG、PNG、GIF 或 WebP');return}const current=selected(e);const reader=new FileReader();reader.onload=()=>{if(e.isDestroyed)return;const src=reader.result as string;if(swap){if(e.state.doc.nodeAt(current.pos)===current.node)e.view.dispatch(e.state.tr.setNodeMarkup(current.pos,undefined,{...current.node.attrs,src}))}else insert(e,{type:'image',attrs:{src,alt:f.name}})};reader.readAsDataURL(f)}
- function inspect(type:string){const r=exportBody(e,style,urls);setResult(r);if(type==='复制'&&!r.issues.length)void copy(r);else show(type)}
+ const saved=useRef(initial.version?{id:initial.id,version:initial.version}:null),cache=useRef(new Map<string,string>())
+ const edit=useRef(0),savedEdit=useRef(initial.version?0:-1),latest=useRef(snapshot),inFlight=useRef<Promise<boolean>|null>(null)
+ const moving=useRef(false),conflicted=useRef(false)
+ latest.current=snapshot
+ function save(force=false):Promise<boolean>{
+  if(inFlight.current)return inFlight.current.then(ok=>ok&&savedEdit.current!==edit.current?save(force):ok)
+  if(conflicted.current)return Promise.resolve(false)
+  if(savedEdit.current===edit.current||(!force&&edit.current===0&&!saved.current))return Promise.resolve(true)
+  if(!imageSettings())return Promise.resolve(false)
+  const revision=edit.current,value=latest.current()
+  setStatus('保存中')
+  const request=(async()=>{
+   try{
+    const result=await persistDraft(value,saved.current,cache.current)
+    saved.current=result;savedEdit.current=revision
+    setStatus(edit.current===revision?'已保存':'未保存')
+    return true
+   }catch(err){
+    const collision=err instanceof ApiError&&err.status===409&&!err.sessionChanged
+    if(collision){conflicted.current=true;setConflict(true)}
+    setStatus(collision?'版本冲突':'保存失败')
+    return false
+   }finally{inFlight.current=null}
+  })()
+  inFlight.current=request
+  return request
+ }
+ useEffect(()=>{if(suspended){show('');setPreview(false);propose(null);allowVision(false);recognition.toggle(false,[])}},[suspended])
+ const firstSaveEffect=useRef(true)
+ useEffect(()=>{
+  if(firstSaveEffect.current){firstSaveEffect.current=false;return}
+  edit.current++;if(!conflicted.current)setStatus('未保存')
+  const timer=setTimeout(()=>{if(!moving.current)void save()},700)
+  return()=>clearTimeout(timer)
+ },[title,version,cover,photos,documents,prompt,autoUpload,confirmed,identity.workspace])
+ useEffect(()=>{
+  const warn=(ev:BeforeUnloadEvent)=>{if(edit.current!==savedEdit.current&&edit.current>0){ev.preventDefault();ev.returnValue=true}}
+  addEventListener('beforeunload',warn);return()=>removeEventListener('beforeunload',warn)
+ },[])
+ async function refresh(offset=0){
+  try{const page=await listDrafts(offset);setDrafts(old=>offset?[...old,...page.items]:page.items);setMore(page.more)}catch(err){notify((err as Error).message)}
+ }
+ useEffect(()=>{if(tab===5)void refresh()},[tab,identity.workspace])
+ async function navigate(action:()=>Promise<void>){
+  if(moving.current)return
+  moving.current=true;setNavigation(true);e.setEditable(false)
+  try{
+   if(!await save()&&!window.confirm('当前修改未保存。继续会放弃当前修改，取消可重试或先下载备份。'))return
+   await action()
+  }catch(err){notify((err as Error).message)}finally{moving.current=false;if(!e.isDestroyed){e.setEditable(true);setNavigation(false)}}
+ }
+ function open(d:Draft){return navigate(async()=>{
+  const saved=await persistDraft(d,null,cache.current)
+  switchTo(await openDraft(saved.id))
+ })}
+ function openSaved(id:string){return navigate(async()=>switchTo(await openDraft(id)))}
+ async function saveCopy(){
+  if(moving.current)return
+  moving.current=true;setNavigation(true);e.setEditable(false)
+  try{const value=latest.current();const next=await persistDraft(value,null,cache.current);switchTo(await openDraft(next.id))}
+  catch(err){notify((err as Error).message)}finally{moving.current=false;if(!e.isDestroyed){e.setEditable(true);setNavigation(false)}}
+ }
+ async function backup(){downloadFile((title||'稿件')+'.json',JSON.stringify(latest.current()),'application/json')}
+ async function readImage(f:File,swap:boolean){
+  if(!/^image\/(jpeg|png|gif|webp)$/.test(f.type)||f.size>7500000){notify('请选择 7 MB 以内的 JPG、PNG、GIF 或 WebP');return}
+  const current=selected(e)
+  try{const src=await uploadAsset(f);if(e.isDestroyed||moving.current)return
+   if(swap){if(e.state.doc.nodeAt(current.pos)===current.node)e.view.dispatch(e.state.tr.setNodeMarkup(current.pos,undefined,{...current.node.attrs,src}))}
+   else insert(e,{type:'image',attrs:{src,alt:f.name}})
+  }catch(err){notify((err as Error).message)}
+ }
+ function inspect(type:string){const r=exportBody(e,style,type==='复制'?undefined:urls);setResult(r);if(type==='复制'&&!r.issues.length)void copy(r);else show(type)}
  async function copy(r:ReturnType<typeof exportBody>){
   if(copying)return
+  const signal=workspaceSignal()
   setCopying(true)
   try{
-   // Use original bytes for Kodo checks, even when the preview already has public URLs.
-   const html=import.meta.env.IMAGE_PROVIDER==='qiniu'&&urls.size?exportBody(e,style).html:r.html
-   const prepared=await prepareRichTextForCopy(html,uploadImage)
+   const prepared=await prepareRichTextForCopy(r.html,src=>uploadImage(src,()=>!signal.aborted),src=>assetPath.test(src))
+   if(signal.aborted)return
    if(prepared.unresolved.length){
     notify(`有 ${prepared.unresolved.length} 张图片查询或转存失败，请检查网络及图床权限后重试`)
     return
@@ -110,10 +178,11 @@ function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
    if(recognition.automatic)void recognition.run(batch.photos.slice(photos.length))
   }catch(err){setError((err as Error).message)}finally{setReading(false)}
  }
- async function ai(layout:boolean){setBusy(true);setError('');propose(null);const doc=e.state.doc
+ async function ai(layout:boolean){const signal=workspaceSignal();setBusy(true);setError('');propose(null);const doc=e.state.doc
  try{if(!layout){
   const request=await draftRequest(buildPrompt(custom||instruction(scene,true),prompt),photos,vision,documents.filter(d=>d.text.trim()))
-  const article=composeArticle(scene,await post('draft',{...request,scene:scene.name}),photos,request.documents,custom+'\n'+prompt)
+  signal.throwIfAborted()
+  const article=composeArticle(scene,await post('draft',{...request,scene:scene.name},signal),photos,request.documents,custom+'\n'+prompt)
   const d=draft(article.title,article.content,article.design)
   d.photos=photos.filter(p=>!article.used.includes(p.id))
   d.cover={...defaultCover,title:article.title,badge:scene.name==='自由创作'?'校园速递':scene.name,layout:scene.cover}
@@ -121,16 +190,16 @@ function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
   setNewDraftUpload(autoUpload);setPreview(true)
  }else{
  const blocks=layoutSource(doc);if(!blocks.length)throw Error('请先输入正文')
- const checked=verifyLayout(blocks,await post('layout',{blocks}))
+ const checked=verifyLayout(blocks,await post('layout',{blocks},signal))
  propose({summary:checked.blocks.map((b,i)=>(b.role==='heading'?'标题 · ':'正文 · ')+blocks[i].text).join('\n\n'),apply:()=>{
   try{notify(applyLayout(e,doc,checked)?'已应用排版，可撤销':'当前排版与建议一致');confirmUploads(true)}
   catch(err){setError((err as Error).message)}
  }})}
  }catch(err){setError((err as Error).message)}finally{setBusy(false)}}
  const active=selected(e),wordCount=e.getText().replace(/\s/g,'').length
- return <><style>{scoped(sheet(style))}</style><header><div className="brand"><span><Feather size={22}/></span>青简</div><i/><button className="fileTitle" onClick={()=>setTab(5)}>{title||'未命名文稿'}</button><button className="saved" onClick={save}><CheckCheck size={15}/>{status}</button><div className="spacer"/><button className="plain" onClick={()=>open(draft('',[paragraph('')]))}><FilePlus/>新建</button><button className="plain" onClick={()=>inspect('排版检查')}><ClipboardCheck/>排版检查</button><button className="outline" onClick={()=>inspect('手机预览')}><Smartphone/>预览</button><button className="primary" onClick={()=>inspect('复制')}><Copy/>复制到公众号</button><button className="toggle" aria-label="切换属性面板" onClick={()=>setAside(!aside)}><PanelRight/></button></header>
- <div className={'work '+(aside?'showProps':'')+(tab<0?' miniNav':'')}><nav>{tabs.map(([name,Icon],i)=><button key={name} className={tab===i?'active':''} onClick={()=>{setTab(tab===i?-1:i);setAside(false)}}><Icon size={21}/>{name}</button>)}</nav>
- {tab>=0&&<aside className="library">{tab===0?<Library editor={e} s={style}/>:tab===1?<Templates editor={e} s={style} newSample={id=>open(sample(id))}/>:tab===3?<Covers value={cover} onChange={setCover} title={title} s={style}/>:tab===4?<div className="pane stack scroller"><h2>导入文稿</h2><label className="outline picker"><Upload/>选择 TXT / Markdown<input hidden type="file" accept=".txt,.md,.markdown" onChange={async ev=>{const f=ev.target.files?.[0];if(f){setSource(await f.text());markdown(!/\.txt$/i.test(f.name))}}}/></label><textarea className="field" placeholder="在这里粘贴原文" rows={12} value={source} onChange={ev=>setSource(ev.target.value)}/><label><input type="checkbox" checked={mdMode} onChange={ev=>markdown(ev.target.checked)}/> 识别 Markdown 格式</label><button className="primary" disabled={!source.trim()} onClick={()=>{const unknown=new Set<string>();const content=parseArticle(source,mdMode,unknown);open(draft('',content,style,source));if(unknown.size)notify('未识别或未闭合的素材已保留为原文：'+[...unknown].join('、'))}}>导入为新稿</button>{initial.original&&<><h3>原稿对照</h3><pre>{initial.original}</pre></>}</div>:tab===5?<div className="pane scroller stack"><h2>我的草稿</h2><button className="outline" onClick={()=>downloadFile((title||'稿件')+'.json',JSON.stringify(snapshot()),'application/json')}>下载当前稿件备份</button><p className="muted">仅保存在本浏览器中，清除站点数据会删除本地草稿。</p><strong>{title||'未命名文稿'} · 当前</strong>{drafts.map(d=><button className="draft" key={d.id} onClick={()=>open(d)}>{d.title||'未命名文稿'}<small>{new Date(d.updated).toLocaleString()}</small></button>)}</div>:<div className="pane stack scroller"><AISettings busy={writingLocked} onChange={()=>{recognition.toggle(false,[]);allowVision(false);setError('');propose(null)}}/>
+ return <><style>{scoped(sheet(style))}</style><header className="studio-header"><div className="brand"><span><Feather size={22}/></span>青简</div><i/><button className="fileTitle" onClick={()=>setTab(5)}>{title||'未命名文稿'}</button><button className="saved" aria-label={`手动保存：${status}`} onClick={()=>void save(true)}><CheckCheck size={15}/>{status}</button><div className="spacer"/><button className="plain" aria-label="新建" onClick={()=>void navigate(async()=>switchTo(draft('',[paragraph('')])))}><FilePlus/>新建</button><button className="plain header-check" aria-label="排版检查" onClick={()=>inspect('排版检查')}><ClipboardCheck/>排版检查</button><button className="outline header-preview" aria-label="预览" onClick={()=>inspect('手机预览')}><Smartphone/><span>预览</span></button><button className="primary header-copy" aria-label="复制到公众号" onClick={()=>inspect('复制')}><Copy/><span>复制到公众号</span></button><button className="toggle" aria-label="切换属性面板" onClick={()=>setAside(!aside)}><PanelRight/></button><span className="workspace-user" title={identity.user.name}>{identity.user.name}</span><button className="icon workspace-logout" title="退出登录" aria-label="退出登录" disabled={navigation} onClick={()=>void navigate(logout)}><LogOut size={18}/></button></header>
+ <div inert={navigation} className={'work '+(aside?'showProps':'')+(tab<0?' miniNav':'')}><nav>{tabs.map(([name,Icon],i)=><button key={name} className={tab===i?'active':''} onClick={()=>{setTab(tab===i?-1:i);setAside(false)}}><Icon size={21}/>{name}</button>)}</nav>
+ {tab>=0&&<aside className="library">{tab===0?<Library editor={e} s={style}/>:tab===1?<Templates editor={e} s={style} newSample={id=>open(sample(id))}/>:tab===3?<Covers value={cover} onChange={setCover} title={title} s={style}/>:tab===4?<div className="pane stack scroller"><h2>导入文稿</h2><label className="outline picker"><Upload/>选择 TXT / Markdown<input hidden type="file" accept=".txt,.md,.markdown" onChange={async ev=>{const f=ev.target.files?.[0];if(f){setSource(await f.text());markdown(!/\.txt$/i.test(f.name))}}}/></label><textarea className="field" placeholder="在这里粘贴原文" rows={12} value={source} onChange={ev=>setSource(ev.target.value)}/><label><input type="checkbox" checked={mdMode} onChange={ev=>markdown(ev.target.checked)}/> 识别 Markdown 格式</label><button className="primary" disabled={!source.trim()} onClick={()=>{const unknown=new Set<string>();const content=parseArticle(source,mdMode,unknown);open(draft('',content,style,source));if(unknown.size)notify('未识别或未闭合的素材已保留为原文：'+[...unknown].join('、'))}}>导入为新稿</button>{initial.original&&<><h3>原稿对照</h3><pre>{initial.original}</pre></>}</div>:tab===5?<div className="pane scroller stack"><h2>我的草稿</h2><p className="muted">{identity.user.name}的个人空间 · 已保存的内容可换设备继续编辑。</p><button className="outline" onClick={()=>void backup()}>下载当前稿件备份</button>{!drafts.length&&<p className="muted">还没有已保存草稿，开始写作或从模板新建。</p>}{drafts.map(d=><button className="draft" key={d.id} onClick={()=>openSaved(d.id)}>{d.title||'未命名文稿'}{d.id===saved.current?.id?' · 当前':''}<small>{new Date(d.updated).toLocaleString()}</small></button>)}{more&&<button className="outline" onClick={()=>void refresh(drafts.length)}>加载更多</button>}</div>:<div className="pane stack scroller"><AISettings busy={writingLocked} onChange={()=>{recognition.toggle(false,[]);allowVision(false);setError('');propose(null)}}/>
  <div>
   <div className="between"><label htmlFor="scene">推文类型</label><button className="link" disabled={locked} onClick={()=>{setEditing(template);setShowPlan(!custom)}}>{custom?'编辑提示词':'查看提示词'}</button></div>
   <select className="field" id="scene" value={scene.name} disabled={locked} onChange={ev=>chooseScene(ev.target.value)}>{scenes.map(x=><option key={x.name}>{x.name}</option>)}</select>
@@ -181,14 +250,16 @@ function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
  </Modal>}</div>}</aside>}
  <main><Toolbar e={e} image={()=>{replace.current=false;file.current?.click()}}/><input type="file" hidden ref={file} accept="image/*" onChange={ev=>{const f=ev.target.files?.[0];if(f)readImage(f,replace.current);ev.target.value=''}}/>
  <div className="workspace scroller"><div className="page"><div className="paper" ref={paper} onMouseMove={ev=>{const p=position(ev.target);if(p&&p.index!==hover?.index)setHover(p)}} onMouseLeave={()=>setHover(null)} onDropCapture={drop} onDragOverCapture={ev=>{if(ev.dataTransfer.types.some(x=>x.startsWith('studio')||x==='Files'))ev.preventDefault()}}>
- <div className="titleRow"><input aria-label="文章标题" placeholder="请输入文章标题" value={title} onChange={ev=>setTitle(ev.target.value)}/><IconBtn name="复制标题" onClick={async()=>{try{await navigator.clipboard.writeText(title);notify('标题已复制')}catch{notify('请选中标题后手动复制')}}}><Copy/></IconBtn></div>
+ <div className="titleRow"><input aria-label="文章标题" placeholder="请输入文章标题" value={title} onChange={ev=>setTitle(ev.target.value)}/><IconBtn name="复制标题" onClick={async()=>{try{await copyRichText('',title);notify('标题已复制')}catch{notify('请选中标题后手动复制')}}}><Copy/></IconBtn></div>
  <div className="byline"><span>人工智能创作坊</span><span>校园活动</span></div>
  <EditorContent editor={e}/>{hover&&hover.index>=0&&hover.index<e.state.doc.childCount&&<button className="handle" draggable title="拖动排序" style={{top:hover.top}} onDragStart={ev=>ev.dataTransfer.setData('studio-move',String(hover.index))} onClick={()=>focusBlock(e,hover.index)}><GripVertical size={18}/></button>}
  </div></div></div>{autoUpload&&confirmed&&<div className="upload-strip">
   <span role="status">{progress.total?`正文图片已就绪 ${progress.done}/${progress.total}`:'正文图片自动上传已开启'}{progress.failed?` · ${progress.failed} 张失败，原图已保留`:''}</span>
   {!!progress.failed&&<button className="link" title={progress.error} onClick={retry}>重试失败图片</button>}
   <button className="link" onClick={()=>setAutoUpload(false)}>关闭自动上传</button>
- </div>}<footer><span>共 {wordCount} 字</span><span>第 {active.index+1} / {e.state.doc.childCount} 块</span><div className="spacer"/><IconBtn name="上移当前块" disabled={!active.index} onClick={()=>move(e,active.index,active.index-1)}><ArrowUp/></IconBtn><IconBtn name="下移当前块" disabled={active.index===e.state.doc.childCount-1} onClick={()=>move(e,active.index,active.index+1)}><ArrowDown/></IconBtn><IconBtn name="添加段落" onClick={()=>insert(e,paragraph(''))}><Plus/></IconBtn><IconBtn name="删除块" onClick={()=>e.commands.deleteRange({from:active.pos,to:active.end})}><Trash2/></IconBtn></footer></main>
+ </div>}{conflict&&<div className="upload-strip" role="alert">草稿在其他设备已更新。<button className="link" onClick={()=>void saveCopy()}>另存为新稿</button><button className="link" onClick={()=>void backup()}>下载备份</button></div>}
+ {status==='保存失败'&&<div className="upload-strip" role="alert">当前修改未保存。<button className="link" onClick={()=>void save(true)}>重试</button><button className="link" onClick={()=>void backup()}>下载备份</button></div>}
+ <footer><button className="link mobile-save" onClick={()=>void save(true)}>{status}</button><span>共 {wordCount} 字</span><span>第 {active.index+1} / {e.state.doc.childCount} 块</span><div className="spacer"/><IconBtn name="上移当前块" disabled={!active.index} onClick={()=>move(e,active.index,active.index-1)}><ArrowUp/></IconBtn><IconBtn name="下移当前块" disabled={active.index===e.state.doc.childCount-1} onClick={()=>move(e,active.index,active.index+1)}><ArrowDown/></IconBtn><IconBtn name="添加段落" onClick={()=>insert(e,paragraph(''))}><Plus/></IconBtn><IconBtn name="删除块" onClick={()=>e.commands.deleteRange({from:active.pos,to:active.end})}><Trash2/></IconBtn></footer></main>
  <Inspector editor={e} s={style} resources={{title,photos,documents,vision,locked:writingLocked}} replaceImage={()=>{replace.current=true;file.current?.click()}}/></div>
  {preview&&proposal?.draft&&tab===2&&<Modal title="推文预览" close={()=>setPreview(false)}>
   <p className="muted">{scene.name} · 已匹配正文版式和封面。请核对文章内容。</p>
@@ -201,6 +272,11 @@ function Work({initial,switchTo}:{initial:Draft;switchTo:(d:Draft)=>void}){
  {modal&&result&&<Modal title={modal==='复制'?'复制前请确认':modal} close={()=>show('')}>{modal==='手机预览'||modal==='手动复制'?<>{modal==='手机预览'?<div className="seg">{[320,375,430].map(w=><button key={w} className={w===width?'on':''} onClick={()=>setWidth(w)}>{w} px</button>)}</div>:<p>请选择下方正文并按 Ctrl+C</p>}<div className="phone scroller" style={{width}}>{modal==='手机预览'&&<h2>{title}</h2>}<div dangerouslySetInnerHTML={{__html:result.html}}/></div></>:<div className="stack scroller"><p>{result.issues.length?`发现 ${result.issues.length} 处排版或资源提示`:'当前未发现排版问题'}</p>{result.issues.some(issue=>/图片/.test(issue.message))&&<p className="muted">本地或内网图片不能直接被公众号读取。点击下方按钮后，系统会先将图片转存到已配置的图床，再把图文一起复制；若转存失败，请配置图床或填写公开图片地址。</p>}{result.issues.map((issue,i)=><button key={i} className="issue" onClick={()=>{show('');requestAnimationFrame(()=>focusBlock(e,issue.index))}}>第 {issue.index+1} 块 · {issue.message}</button>)}<button className="primary" disabled={copying} onClick={()=>copy(result)}>{copying?'图片转存中…':result.issues.length?'处理图片并复制':'复制正文'}</button></div>}</Modal>}
  </>
 }
-function App({value}:{value:Draft}){const [current,switchTo]=useState(value);return <><Work key={current.id} initial={current} switchTo={switchTo}/><Toast/></>}
-async function boot(){let initial:Draft|undefined;try{const id=await get('current');if(id)initial=await get('article:'+id)}catch{notify('本地存储不可用，请及时下载备份')}createRoot(document.getElementById('root')!).render(<App value={initial||sample('campus-event')}/>)}
-void boot()
+function PersonalSpace({identity,logout,suspended}:{identity:Identity;logout:()=>Promise<void>;suspended:boolean}){
+ const [current,switchTo]=useState<Draft>(),[error,setError]=useState('')
+ function load(){listDrafts().then(async({items})=>items.length?openDraft(items[0].id):draft('',[paragraph('')])).then(switchTo).catch(err=>setError(err.message))}
+ useEffect(()=>{if(!suspended&&!current)load()},[suspended])
+ if(!current)return <div className="workspace-loading">{error?<><p role="alert">{error}</p><button className="outline" onClick={()=>{setError('');load()}}>重试</button><button className="link" onClick={()=>void logout()}>退出登录</button></>:<p role="status">正在打开个人空间…</p>}</div>
+ return <Work key={current.id+'-'+(current.version??0)} initial={current} switchTo={switchTo} identity={identity} logout={logout} suspended={suspended}/>
+}
+createRoot(document.getElementById('root')!).render(<><WorkspaceGate>{(identity,logout,suspended)=><PersonalSpace key={identity.user.id} identity={identity} logout={logout} suspended={suspended}/>}</WorkspaceGate><Toast/></>)
