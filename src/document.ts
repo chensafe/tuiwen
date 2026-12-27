@@ -11,6 +11,7 @@ import {md} from './vendor/core/render'
 import {defaultAssetBase} from './vendor/core/assets'
 import {inlineCss} from './vendor/core/render/inline'
 import {lintHtml} from './vendor/core/lint'
+import {bodyImages} from './imageUploads'
 import {initialStyle,sheet,type ArticleStyle} from './themes'
 import {registry,renderMaterial,sanitize,type Material} from './materials'
 import {verifyLayout} from './contracts'
@@ -109,7 +110,7 @@ export function applyLayout(e:Editor,source:DocNode,result:unknown){
  if(tr.docChanged)e.view.dispatch(tr)
  return tr.docChanged
 }
-export function exportBody(e:Editor,style:ArticleStyle=e.state.doc.attrs.design){
+export function exportBody(e:Editor,style:ArticleStyle=e.state.doc.attrs.design,urls?:ReadonlyMap<string,string>){
  const wrap=document.createElement('section');wrap.className='wx-root'
  const issues:{index:number,message:string}[]=[]
  e.state.doc.forEach((node,pos,i)=>{
@@ -123,6 +124,7 @@ export function exportBody(e:Editor,style:ArticleStyle=e.state.doc.attrs.design)
  wrap.append(copy)
  })
  inlineCss(wrap,sheet(style))
+ if(urls?.size)bodyImages(wrap,urls)
  for(const el of [wrap,...wrap.querySelectorAll('*')]){for(const a of [...el.attributes])if(/^(class|id|contenteditable|draggable|tabindex|data-.*)$/i.test(a.name))el.removeAttribute(a.name);if(el instanceof HTMLImageElement&&el.src)el.src=el.src}
  const text=[...wrap.children].map(n=>n.textContent).join('\n')
  ;[...wrap.children].forEach((child,index)=>{for(const issue of lintHtml(child.outerHTML))issues.push({index,message:issue.message})})

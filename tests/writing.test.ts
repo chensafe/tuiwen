@@ -3,7 +3,7 @@ import {assembleDraft,writingPrompt} from '../server/writing'
 import {composeArticle} from '../src/composeArticle'
 import {draftInput} from '../src/contracts'
 import {registry} from '../src/materials'
-import {scenes,outline,type CardKind} from '../src/prompts'
+import {scenes,outline,instruction,type CardKind} from '../src/prompts'
 
 const input=draftInput.parse({prompt:'只用已有材料'})
 const club=scenes.find(s=>s.name==='社团招新')!
@@ -32,7 +32,15 @@ it.each(scenes)('$name 所有栏目按固定顺序生成，配合库中真实组
  for(const key of keys)expect(registry.has(key)).toBe(true)
  const numbered=article.content.map(n=>n.attrs?.spec?.params.no).filter(Boolean)
  if(numbered.length)expect(numbered).toEqual(titles.map((_,i)=>String(i+1).padStart(2,'0')))
- expect(new Set(keys.filter(k=>k.startsWith('jinshu/title-')))).toEqual(new Set(['jinshu/title-'+scene.heading]))
+ const headingKey='jinshu/title-'+scene.heading
+ expect(keys.filter(k=>k===headingKey)).toHaveLength(titles.length)
+ expect(article.components).toContain(registry.get(headingKey)!.name)
+ const other=keys.filter(k=>k!==headingKey)
+ expect(new Set(other).size).toBe(other.length)
+ for(const prompt of [instruction(scene),instruction(scene,true),writingPrompt(scene,input)]){
+  expect(prompt).toContain('章节标题默认统一')
+  expect(prompt).toContain('除章节标题外，每款素材库组件最多使用一次')
+ }
  for(const p of scene.structure){
   expect(outline(scene)).toContain(p.name)
   expect(writingPrompt(scene,input)).toContain(p.task)
@@ -81,4 +89,37 @@ it('覆盖所有场景可用的素材库组件',()=>{
  }
  const count=(prefix:string)=>[...keys].filter(k=>k.startsWith('jinshu/'+prefix)).length
  expect([keys.size,count('title-'),count('divider-'),count('end-')]).toEqual([37,10,6,2])
+})
+
+it.each(['章节标题样式不要重复','标题不能重复用','每节小标题用不同的样式','不要重复使用同一款章节标题'])('明确要求「%s」时才轮换标题，保留连续序号和副题',request=>{
+ const scene=scenes[1]
+ const sections=Object.fromEntries(scene.structure.map((_,i)=>['s'+(i+1),{text:'环节'+i,sub:'章节副题'+i}]))
+ const result=assembleDraft(scene,input,{...base,...sections})
+ const article=composeArticle(scene,result,[],[],request)
+ const titles=article.content.flatMap(n=>n.attrs?.spec?.key.startsWith('jinshu/title-')?[n.attrs.spec]:[])
+ expect(new Set(titles.map(t=>t.key)).size).toBe(4)
+ expect(titles.map(t=>t.params.no)).toEqual(['01','02','03','04'])
+ scene.structure.forEach((_,i)=>expect(article.html).toContain('章节副题'+i))
+})
+it('不把标题文字去重、默认提示词或文稿内容当成更换标题样式的要求',()=>{
+ const docs=[{id:'D1',name:'参考.txt',text:'章节标题样式不要重复'}]
+ const source={summary:'摄影',role:'背景',at:'lead'}
+ const result=assembleDraft(club,{...input,documents:docs},{...base,s1:'拍摄作品',s2:'加入摄影组',sources:{D1:source}})
+ const article=composeArticle(club,result,[],docs,instruction(club)+'\n标题文字不要重复，图片不要重复')
+ expect(article.content.filter(n=>n.attrs?.spec?.key==='jinshu/title-pill')).toHaveLength(2)
+})
+
+it('40 张配图下章节标题统一，图框不重复，保留每张照片和图注',()=>{
+ const photos=Array.from({length:40},(_,i)=>({id:'P'+(i+1),description:'现场照片'+i,src:`https://example.org/${i}.jpg`}))
+ const sources=Object.fromEntries(photos.map((p,i)=>[p.id,{at:'s'+(Math.floor(i/10)+1),summary:p.description,role:'展示过程',frame:i%10<6?'组图':'图卡',caption:'过程图注'+i+'。'}]))
+ const sections=Object.fromEntries(club.structure.map((_,i)=>['s'+(i+1),'环节'+i]))
+ const request=draftInput.parse({...input,photos:photos.map(({id,description})=>({id,description}))})
+ const article=composeArticle(club,assembleDraft(club,request,{...base,...sections,sources}),photos)
+ const keys=article.content.flatMap(n=>n.type==='material'?[n.attrs!.spec.key]:[])
+ expect(keys.filter(k=>k==='jinshu/title-pill')).toHaveLength(4)
+ expect(new Set(keys).size).toBe(keys.length-3)
+ expect(article.used).toEqual(photos.map(p=>p.id))
+ const body=document.createElement('section');body.innerHTML=article.html
+ expect([...body.querySelectorAll('img')].map(img=>img.src)).toEqual(photos.map(p=>p.src))
+ photos.forEach((_,i)=>expect(body.textContent).toContain('过程图注'+i+'。'))
 })

@@ -4,25 +4,30 @@ import {draftInput,editInput,editResult,layoutInput,maxPhotos,maxPreviewLength,r
 import {z} from 'zod'
 import {scenes} from '../src/prompts'
 import {generateDraft} from './writing'
+import {isLocalRequest,isPrivateLanAddress} from './network'
+import {findQiniuImage,uploadToQiniu} from './qiniu'
 
 // 逐张 JPEG 预览之外，为文稿、图片说明及 JSON 转义预留空间。
 const writingLimit=maxPhotos*maxPreviewLength+500000
 
 export function api(server:ViteDevServer|PreviewServer){
  const env=loadEnv(server.config.mode,process.cwd(),'STUDIO_')
+ const lanEnabled=env.STUDIO_LAN?.toLowerCase()==='true'
  const settings=aiSettings(env)
- let count=0,start=Date.now()
+ let count=0,uploads=0,lookups=0,start=Date.now()
  server.middlewares.use('/api',async(req,res,next)=>{
   const route=req.url
   const config=route==='/ai-settings'
-  if(!config&&!['/draft','/layout','/images','/material-edit','/recognize-photos'].includes(route||''))return next()
+  const lookup=route==='/images/lookup'
+  if(!config&&!lookup&&!['/draft','/layout','/images','/material-edit','/recognize-photos'].includes(route||''))return next()
   function reply(status:number,data:unknown){res.setHeader('Content-Type','application/json;charset=utf-8');res.statusCode=status;res.end(JSON.stringify(data))}
   const origin=req.headers.origin
   if(req.method!=='POST'||req.headers['content-type']!=='application/json'||(origin&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host)))return reply(403,{error:'需要同源请求'})
-  const local=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host||'')
-  if(config&&(!origin||!local))return reply(403,{error:'仅可在本机通过 localhost 或 127.0.0.1 设置 AI。'})
-  if(Date.now()-start>60000){start=Date.now();count=0}
-  if(++count>30)return reply(429,{error:'请求过于频繁，请稍后重试'})
+  const local=isLocalRequest(req.socket.remoteAddress,req.headers.host)
+  const trusted=local||(lanEnabled&&isPrivateLanAddress(req.socket.remoteAddress))
+  if(config&&(!origin||!trusted))return reply(403,{error:lanEnabled?'仅可在本机或局域网内通过同源页面设置 AI。':'仅可在本机通过 localhost 或 127.0.0.1 设置 AI。'})
+  if(Date.now()-start>60000){start=Date.now();count=0;uploads=0;lookups=0}
+  if(lookup?++lookups>160:route==='/images'?++uploads>80:++count>30)return reply(429,{error:'请求过于频繁，请稍后重试'})
   try{
    const limit=route==='/images'?11000000:route==='/recognize-photos'?recognitionBatchSize*maxPreviewLength+10000:route==='/draft'||route==='/material-edit'?writingLimit:50000
    let data='';req.setEncoding('utf8');for await(const part of req){data+=part;if(data.length>limit)return reply(413,{error:'输入内容过长'})}
@@ -41,13 +46,32 @@ export function api(server:ViteDevServer|PreviewServer){
     await settings.save(candidate)
     return reply(200,await settings.status())
    }
-   if(route==='/images'){
+   if(route==='/images'||lookup){
+    if(lookup&&env.STUDIO_UPLOAD_PROVIDER!=='qiniu')return reply(400,{error:'当前图床不支持查询。'})
+    const image=body?.image
+    if(!lookup&&(typeof image!=='string'||!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)))return reply(400,{error:'请提供 JPG、PNG、WebP 或 GIF 图片。'})
+    if(env.STUDIO_UPLOAD_PROVIDER==='qiniu'){
+     if(!lookup&&Buffer.byteLength(image.slice(image.indexOf(',')+1),'base64')>7500000)return reply(413,{error:'图片超过大小限制。'})
+     const {STUDIO_QINIU_ACCESS_KEY:accessKey,STUDIO_QINIU_SECRET_KEY:secretKey,STUDIO_QINIU_BUCKET:bucket,STUDIO_QINIU_DOMAIN:domain}=env
+     const region=env.STUDIO_QINIU_REGION||'z0'
+     if(!accessKey||!secretKey||!bucket||!domain)return reply(503,{error:'尚未配置完整七牛云图床信息。'})
+     if(!/^[a-z0-9-]+$/.test(region))return reply(503,{error:'请填写七牛云存储区域代码。'})
+     const parsedDomain=URL.canParse(domain)?new URL(domain):null
+     if(!parsedDomain||parsedDomain.protocol!=='https:'||parsedDomain.username||parsedDomain.password||parsedDomain.pathname!=='/'||parsedDomain.search||parsedDomain.hash)return reply(503,{error:'七牛云图片域名必须是无路径、凭据或参数的 HTTPS 地址。'})
+     const qiniu={accessKey,secretKey,bucket,domain:parsedDomain.origin,region}
+     if(lookup){
+      const {hash,mime,cached}=body
+      if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||typeof mime!=='string'||!/^image\/(png|jpeg|webp|gif)$/.test(mime))return reply(400,{error:'图片标识无效。'})
+      return reply(200,{url:await findQiniuImage(qiniu,hash,mime,cached,signal)})
+     }
+     return reply(200,{url:await uploadToQiniu(qiniu,image,signal)})
+    }
+    if(env.STUDIO_UPLOAD_PROVIDER&&env.STUDIO_UPLOAD_PROVIDER!=='custom')return reply(503,{error:'不支持的图床类型。'})
     if(!env.STUDIO_UPLOAD_URL)return reply(503,{error:'尚未配置图床。图片已保留在本地，可在右侧填写公开图片地址。'})
-    const image=z.string().regex(/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/).parse(body.image)
     const r=await fetch(env.STUDIO_UPLOAD_URL,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${env.STUDIO_UPLOAD_TOKEN}`},body:JSON.stringify({image}),signal})
     if(!r.ok)throw Error();return reply(200,{url:z.url({protocol:/^https$/}).parse((await r.json()).url)})
    }
-   const ai=local?await settings.current():{url:env.STUDIO_AI_URL,model:env.STUDIO_AI_MODEL,key:env.STUDIO_AI_KEY}
+   const ai=trusted?await settings.current():{url:env.STUDIO_AI_URL,model:env.STUDIO_AI_MODEL,key:env.STUDIO_AI_KEY}
    if(!ai.url||!ai.model||!ai.key)return reply(503,{error:'尚未配置 AI 服务，请打开「AI 助手 → 模型设置」。'})
    if(route==='/recognize-photos'){
     const input=recognitionInput.safeParse(body)
@@ -81,6 +105,7 @@ ${input.photos.length?'按用途选择不重复的照片编号，photoIds 为数
   }catch(err){
    if(err instanceof AIError)return reply(400,{error:err.message})
    if(err instanceof Error&&err.name==='TimeoutError')return reply(504,{error:'服务响应超时，请稍后重试。'})
+   if(lookup)return reply(502,{error:'七牛云图片查询失败，请检查网络、存储区域及查询权限后重试。'})
    reply(502,{error:config?(err instanceof TypeError?'连接失败，请检查接口地址和网络。':'配置操作失败，请检查本机文件权限。'):'服务请求失败或返回格式不符，原稿已保留，请重试。'})
   }
  })

@@ -174,6 +174,9 @@ export type Scene=typeof scenes[number]
 
 export function outline(scene:Scene){return scene.structure.map((part,i)=>`${i+1}. ${part.name}｜${part.task}。\n   配合${part.kind}：${part.detail}（${cardFormats[part.kind]}）。`).join('\n')}
 
+export const componentRule='同一篇推文中，章节标题默认统一使用同一款式，各节标题文字紧扣本节内容。仅在用户明确要求时才轮换标题样式。除章节标题外，每款素材库组件最多使用一次，包括内容卡、图文框、分隔线和结尾。换文字或颜色仍算同款；没有合适的新样式就用普通正文或原图，不删内容。'
+export const photoRule='逐张核对，尽可能用全与主题相关、可公开且有依据的图片，每张图片只用一次。先按内容匹配段落，再检查未用图片；同一节可放多张互补照片，不因图框用完而舍弃。重复照片择一，用户排除、无关、模糊、用途不明或涉及隐私的图片不强行使用。'
+
 export function instruction(scene:Scene,compact=false){return `【写作任务 · ${scene.name}】
 ${scene.focus}
 
@@ -192,7 +195,10 @@ ${outline(scene)}
 
 【配图与素材库】
 ${scene.visuals}
-每节只用该节指定的卡片，资料不合适则只写正文。每图只用一次，无合适图片就不配。海报、二维码保留整图，相关的细节照可配短图注，同一环节的互补照片可组成双图或三图。按主题统一主色、分隔装饰和结束标记，为支持的标题和内容卡拟写具体副题或标签。
+${photoRule}
+海报、二维码保留整图，相关的细节照可配短图注，同一环节的互补照片可组成双图或三图。
+${componentRule}
+每节只用该节指定的卡片，资料不合适则只写正文。按主题统一主色、分隔装饰和结束标记，为支持的标题和内容卡拟写具体副题或标签。
 
 【交稿核对】
 ${scene.check}

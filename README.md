@@ -15,15 +15,62 @@ npm test
 npm run build
 ```
 
+### 局域网访问
+
+默认开发服务只监听本机 `127.0.0.1`。如果需要让同一局域网内的手机或其他电脑访问，在 `studio/.env.local` 中加入：
+
+```dotenv
+STUDIO_LAN=true
+STUDIO_HOST=0.0.0.0
+```
+
+然后重新启动开发服务：
+
+```powershell
+npm run dev
+```
+
+在 Windows 上用 `ipconfig` 查看本机的 IPv4 地址，其他设备访问 `http://本机IPv4地址:5186/`（例如 `http://192.168.1.20:5186/`）。如果 Windows 防火墙弹窗询问，请只允许“专用网络”。也可以只在当前 PowerShell 会话临时开启：
+
+```powershell
+$env:STUDIO_LAN="true"
+$env:STUDIO_HOST="0.0.0.0"
+npm run dev
+```
+
+`STUDIO_LAN=true` 会允许私有网段设备使用当前服务的 AI 配置和 AI 功能；只设置 `STUDIO_HOST=0.0.0.0` 只会改变监听地址，不会开放页面里的模型设置接口。局域网模式不要用于公网，HTTP 会明文传输稿件、图片和 AI 密钥，优先使用可信 Wi-Fi 或 HTTPS 反向代理。
 ## AI 与图片托管
 
 本机启动后，打开 **AI 助手 → 模型设置**，输入 API 地址、模型 ID、API 密钥。支持 HTTP 和 HTTPS，可填写 `https://api.example.com/v1`、`http://192.168.1.10:8000/v1` 或完整的 `/chat/completions` 地址。HTTP 会明文传输密钥、稿件及授权发送的图片，请仅在可信网络中使用，优先选择 HTTPS。需要服务支持 `response_format: json_object`。点击「测试连接」仅发送固定测试短句，可能产生少量费用。点击「保存设置」立即生效，无需重启。测试不会自动保存。
 
 配置以明文保存在运行服务的用户目录 `~/.qingjian/ai-<项目标识>.json`，仅适用于受信任的单用户本机环境。同一服务的本机浏览器共享配置。再次打开不回显密钥；同一地址留空沿用，更换地址需要新密钥。清除配置后回退到环境变量。静态部署 `dist/` 不包含 API，不能单独提供 AI 功能。
 
-可选：复制 `.env.example` 为 `.env.local` 后按需填写。`STUDIO_AI_URL` 是兼容 OpenAI Chat Completions 的接口地址；`STUDIO_AI_MODEL` 和 `STUDIO_AI_KEY` 是模型名及 API 密钥。图片托管接口使用 `STUDIO_UPLOAD_URL` 与可选的 `STUDIO_UPLOAD_TOKEN`，须为可信任的上传服务。服务端需要针对上传 URL 做域名白名单和出站访问控制后方可部署到生产环境。
+可选：复制 `.env.example` 为 `.env.local` 后按需填写。`STUDIO_AI_URL` 是兼容 OpenAI Chat Completions 的接口地址；`STUDIO_AI_MODEL` 和 `STUDIO_AI_KEY` 是模型名及 API 密钥。未配置上传服务时仍可手工编辑和保存本地草稿。仅部署 `dist/` 不提供图床上传接口。
 
-未配置 AI/上传服务时，AI 起稿、智能排版和图床上传不可用；手工编辑、模板、素材、导入、封面与本地草稿仍可使用。`.env.local` 不应提交。
+### 七牛云 Kodo 图床
+
+在七牛云创建公开读空间，绑定已启用 HTTPS 的图片域名，确保微信无需登录、签名或特定 Referer 即可读取图片。将以下设置加入 `studio/.env.local`，保存后重启服务；如果用 `npm run preview`，请先重新执行 `npm run build`：
+
+```dotenv
+STUDIO_UPLOAD_PROVIDER=qiniu
+STUDIO_QINIU_ACCESS_KEY=填写服务端AccessKey
+STUDIO_QINIU_SECRET_KEY=填写服务端SecretKey
+STUDIO_QINIU_BUCKET=填写空间名
+STUDIO_QINIU_REGION=z0
+STUDIO_QINIU_DOMAIN=https://img.example.com
+```
+
+区域代码须与空间一致：华东-浙江 `z0`（默认）、华东-浙江2 `cn-east-2`、华北 `z1`、华南 `z2`。域名填写空间的公开访问域名，不是上传端点。密钥仅供服务端使用，建议仅授予目标空间的上传和对象元信息查询（`stat`）权限，无需删除权限。不要提交 `.env.local`，不要用 `VITE_` 前缀。
+
+在「AI 助手」勾选「确认 AI 稿件后自动上传正文图片」（默认关闭）。确认「应用排版」后开始上传；生成新稿可在预览中单独选择「新稿自动上传正文图片」，点击「新建为独立草稿」后才会上传。仅处理正文实际显示的本地内嵌图片（含组图、后续新增或替换），不上传未使用素材、封面或文字中的图片地址。仅添加素材和预览生成结果不会触发图床上传。请仅上传已获公开授权的图片。
+
+已开启的草稿会记住设置，重开后继续处理未完成的图片。编辑区底部显示进度、失败重试和关闭入口；关闭停止排队任务，不撤回已发送的请求。自动上传保留草稿中的原图；预览可以使用已就绪地址，复制时会重新核查仍有原图的七牛图片。已有公网链接且没有原图的图片不会自动补传。
+
+手动上传、自动上传和复制转存七牛图片时，先发送图片摘要，由服务端查询 Kodo 对象；存在就复用，确认不存在才传原图，查询失败则提示重试。新图片按内容命名为 `qingjian/sha256/<摘要>.<扩展名>`。清除站点数据会清掉本地草稿和缓存，不会删除云端对象；重新提供同一原图仍可查回新规则下的对象。旧版随机文件名在本地缓存尚在时可查询复用；缓存丢失后可能需要按新规则上传一次，原对象不会删除。首次使用请用公开样图测试匿名 HTTPS 访问和公众号粘贴保存后的效果。
+
+### 自定义图床
+
+不设置 `STUDIO_UPLOAD_PROVIDER` 或设为 `custom` 时，继续使用 `STUDIO_UPLOAD_URL` 和可选的 `STUDIO_UPLOAD_TOKEN`。服务应接收 JSON `{image: "data:image/...;base64,..."}` 并返回 `{url: "https://..."}`。只连接可信上传服务，生产环境限制服务端出站访问。自定义图床沿用浏览器本地内容缓存，不做 Kodo 对象查询。选用七牛时不会向自定义服务回退。
 
 ## 用自己的图片生成推文
 

@@ -212,3 +212,20 @@ it('关闭写作看图仍使用画面描述，图注不照搬长描述',async()=
  expect(article.html).not.toContain(annotated[0].details)
  expect(article.content[3].attrs?.caption).toBe('集体合影')
 })
+
+it('不同编号指向同一原图只保留正文首次出现的一张，并同步审阅记录',()=>{
+ const article=composeArticle(scenes[0],photoResult,[{...photos[0],src:photos[1].src},photos[1]])
+ expect(article.used).toEqual(['P2'])
+ expect(article.reviews[0]).toMatchObject({position:'未采用',role:expect.stringContaining('P2')})
+ expect(article.html.match(/<img/g)).toHaveLength(1)
+})
+it('同款内容卡只使用一次，重复卡片的文字仍可编辑且不影响另一篇',()=>{
+ const blocks=[response.blocks[0],{type:'tip',text:'请走东门。'},{type:'tip',label:'入场',text:'出示学生证。'}]
+ for(let i=0;i<2;i++){
+  const article=composeArticle(scenes[0],{title:'安排',blocks})
+  expect(article.content.filter(n=>n.attrs?.spec?.key==='doocs/TipBlock')).toHaveLength(1)
+  expect(article.content[2].type).toBe('paragraph')
+  expect(article.html).toContain('出示学生证。')
+  expect(article.html).toContain('入场')
+ }
+})

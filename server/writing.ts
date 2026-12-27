@@ -1,7 +1,7 @@
 import {z} from 'zod'
 import {chat,writingMessage,InvalidModelJSON,AIError} from './ai'
 import {accent,decoration,ornament,photoFrame,omitMissing,verifyDraft,type DraftInput,type Review} from '../src/contracts'
-import {cardFormats,type CardKind,type Scene} from '../src/prompts'
+import {cardFormats,componentRule,photoRule,type CardKind,type Scene} from '../src/prompts'
 
 // 一个栏目只填一组文字，不让模型生成编辑器节点或指定素材库地址。
 export function writingPrompt(scene:Scene,input:DraftInput){
@@ -13,8 +13,12 @@ ${slots.join('\n')}
 ${scene.closing}
 格式：{"title":"文章标题","lead":"开篇短段","s1":{"heading":"本节具体小标题","text":"正文","card":"补充信息"},"end":"收尾短段"}。
 把有依据的 s1 至 s${slots.length} 分别放在顶层，每节与示例 s1 同格式。标题和导语必填。有支撑材料的栏目要逐个填写，不要把所有内容塞进导语。每节1至3个短段，换段用 \\n；card 可省，不能与正文重复，多行用 \\n，列间用｜。只有主题可只写 title、lead、end，三者不要重复。不要照抄示例字段值。
-排版字段均可省略，优先保证正文完整。顶层 color 按主题选一个适合白底的深色 #RRGGBB；decoration 从圆点、菱形、渐变、星星、双线、色块选一个分隔装饰；finish 为${scene.cover==='literary'?'一个字':'不超过六字'}的结束标记，不写口号。${['numbered','leftbar','chapter'].includes(scene.heading)?'每节可加 sub 写一句不重复标题的短副题。':''}为清单、数据卡、步骤、提醒及带标签的卡片写与本节内容相关的 label（2–10 字），重点批注可另加 cardSub（卡片副题，不重复 sub）。不要照搬栏目名。${ids.length?`
-另加顶层 sources 对象，每个附件必须有一项：${ids.join('、')}。格式："sources":{"${ids[0]}":{"summary":"具体内容","role":"用途或不用的原因","at":"s1"}}。at 只填 lead、对应的 s 编号、end 或 skip（不用）。图片放到相关段后，不按上传顺序堆放；图片可加 caption 写简短图注，frame 可选原图（海报、图表或二维码）、图卡（现场）、侧栏（细节）、拍立得（回忆）、组图（同节两三张互补照片）。每张图只选一次。模糊、重复、不宜公开或无依据的图用 skip。不要凭图推断身份、日期、奖项。每个描述不超过 100 字。`:''}`
+排版字段均可省略，优先保证正文完整。顶层 color 按主题选一个适合白底的深色 #RRGGBB；decoration 从圆点、菱形、渐变、星星、双线、色块选一个分隔装饰；finish 为${scene.cover==='literary'?'一个字':'不超过六字'}的结束标记，不写口号。${['numbered','leftbar','chapter'].includes(scene.heading)?'每节可加 sub 写一句不重复标题的短副题。':''}为清单、数据卡、步骤、提醒及带标签的卡片写与本节内容相关的 label（2–10 字），重点批注可另加 cardSub（卡片副题，不重复 sub）。不要照搬栏目名。
+${componentRule}样式由程序分配，你只填内容，不要输出组件编号。${ids.length?`
+另加顶层 sources 对象，每个附件必须有一项：${ids.join('、')}。格式："sources":{"${ids[0]}":{"summary":"具体内容","role":"用途或不用的原因","at":"s1"}}。at 只填 lead、对应的 s 编号、end 或 skip（不用）。每个描述不超过 100 字。`:''}${input.photos.length?`
+本次共 ${input.photos.length} 张图片。${photoRule}
+每个图片编号只填一个 at，必须指向实际写出的非空段落；同一位置可以分配多个不同编号。不要按上传顺序堆放。确实不适用才填 skip，在 role 中写明具体原因，不写进正文。不要凭图推断身份、日期、奖项。
+图片可加 caption 写简短图注，frame 可选原图（海报、图表或二维码）、图卡（现场）、侧栏（细节）、拍立得（回忆）、组图（同节两三张互补照片）。原图不限张数。`:''}`
 }
 
 const field=z.union([z.string(),z.array(z.string())]).catch('')
