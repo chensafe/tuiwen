@@ -47,7 +47,7 @@ export function installWorkspace(app:FastifyInstance,store:Store,auth:ReturnType
   const offset=z.coerce.number().int().min(0).max(1000000).default(0).safeParse((req.query as {offset?:string})?.offset)
   if(!offset.success)throw new HttpError(400,'列表页码无效。')
   const rows=store.list(user.id,51,offset.data)
-  return {items:rows.slice(0,50),more:rows.length>50}
+  return {items:rows.slice(0,50),more:rows.length>50,total:store.count(user.id)}
  })
  app.get('/api/drafts/:id',async req=>store.draft((await requireSession(req)).user.id,resource(req)))
  app.post('/api/drafts',{bodyLimit:2_000_000},async(req,reply)=>{
@@ -86,6 +86,10 @@ export function installWorkspace(app:FastifyInstance,store:Store,auth:ReturnType
  })
  app.get('/api/assets/:id',async(req,reply)=>{
   const a=store.asset((await requireSession(req)).user.id,resource(req))
+  if((req.query as {download?:string}).download==='1'){
+   const ext=a.mime==='image/jpeg'?'jpg':a.mime.slice(6)
+   reply.header('Content-Disposition',`attachment; filename="${a.id}.${ext}"`)
+  }
   return reply.type(a.mime).header('Cross-Origin-Resource-Policy','same-origin').send(createReadStream(join(store.assets,a.id)))
  })
 }

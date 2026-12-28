@@ -2,7 +2,7 @@ import {AISettings} from './AISettings'
 import {createRoot} from 'react-dom/client'
 import {useEffect,useRef,useState,type DragEvent} from 'react'
 import {EditorContent,useEditor,type JSONContent,type Editor} from '@tiptap/react'
-import {Feather,Layers,LayoutTemplate,Sparkles,Image as Photo,FolderOpen,FileInput,Undo2,Redo2,CheckCheck,ClipboardCheck,Smartphone,Copy,Bold,Italic,Underline,AlignLeft,AlignCenter,AlignRight,List,Quote,RemoveFormatting,GripVertical,Plus,PanelRight,FilePlus,Upload,ArrowUp,ArrowDown,Trash2,LogOut} from 'lucide-react'
+import {Feather,Layers,LayoutTemplate,Sparkles,Image as Photo,FolderOpen,FileInput,Undo2,Redo2,CheckCheck,ClipboardCheck,Smartphone,Copy,Bold,Italic,Underline,AlignLeft,AlignCenter,AlignRight,List,Quote,RemoveFormatting,GripVertical,Plus,PanelRight,FilePlus,Upload,ArrowUp,ArrowDown,Trash2,LogOut,ArrowLeft} from 'lucide-react'
 import {Library,Templates,IconBtn,Inspector,Covers,defaultCover,Modal,Toast,notify,post,insert,insertSpec} from './Panels'
 import {extensions,parseArticle,selected,move,focusBlock,paragraph,applyLayout,layoutSource,exportBody} from './document'
 import {registry,sanitize,localizeExample} from './materials'
@@ -13,10 +13,12 @@ import {WritingMaterials,MaterialReview,readMaterials,draftRequest,usePhotoRecog
 import {scenes,instruction,buildPrompt} from './prompts'
 import {composeArticle} from './composeArticle'
 import {useImageUploads,uploadImage} from './imageUploads'
+import {DraftCenter} from './DraftCenter'
 import {WorkspaceGate} from './WorkspaceGate'
 import {ApiError,imageSettings,workspaceSignal,type Identity} from './studioApi'
 import {assetPath,listDrafts,openDraft,persistDraft,uploadAsset,type Draft,type DraftSummary} from './draftStorage'
 import './styles.css'
+import './draftCenter.css'
 
 function id(){return typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)+'-'+Math.random().toString(36).slice(2)}
 function draft(title:string,content:JSONContent[],design=initialStyle,original=''):Draft{return {id:id(),title,doc:{type:'doc',attrs:{design},content},cover:defaultCover,original,updated:Date.now()}}
@@ -33,7 +35,7 @@ function Toolbar({e,image}:{e:Editor;image:()=>void}){
  {['left','center','right'].map((a,i)=>{const Icon=[AlignLeft,AlignCenter,AlignRight][i];return <IconBtn key={a} name={['左对齐','居中','右对齐'][i]} active={e.isActive({textAlign:a})} onClick={()=>chain().setTextAlign(a).run()}><Icon/></IconBtn>})}<i/>
  <IconBtn name="列表" onClick={()=>chain().toggleBulletList().run()}><List/></IconBtn><IconBtn name="引用" onClick={()=>chain().toggleBlockquote().run()}><Quote/></IconBtn><IconBtn name="插入图片" onClick={image}><Photo/></IconBtn><IconBtn name="清除格式" onClick={()=>chain().unsetAllMarks().clearNodes().run()}><RemoveFormatting/></IconBtn></div>
 }
-function Work({initial,switchTo,identity,logout,suspended}:{initial:Draft;switchTo:(d:Draft)=>void;identity:Identity;logout:()=>Promise<void>;suspended:boolean}){
+function Work({initial,switchTo,identity,logout,suspended,onHome,onHistory}:{initial:Draft;switchTo:(d:Draft)=>void;identity:Identity;logout:()=>Promise<void>;suspended:boolean;onHome:()=>void;onHistory:(path:string)=>void}){
  const [title,setTitle]=useState(initial.title),[cover,setCover]=useState(initial.cover),[status,setStatus]=useState(initial.version?'已保存':'未保存'),[tab,setTab]=useState(window.innerWidth<=830?-1:0),[aside,setAside]=useState(false)
  const [modal,show]=useState(''),[result,setResult]=useState<ReturnType<typeof exportBody>>(),[drafts,setDrafts]=useState<DraftSummary[]>([]),[copying,setCopying]=useState(false)
  const [more,setMore]=useState(false),[navigation,setNavigation]=useState(false),[conflict,setConflict]=useState(false)
@@ -88,6 +90,7 @@ function Work({initial,switchTo,identity,logout,suspended}:{initial:Draft;switch
   const request=(async()=>{
    try{
     const result=await persistDraft(value,saved.current,cache.current)
+    if(!saved.current&&!e.isDestroyed&&location.pathname==='/editor/new')history.replaceState(null,'','/editor/'+result.id)
     saved.current=result;savedEdit.current=revision
     setStatus(edit.current===revision?'已保存':'未保存')
     return true
@@ -113,6 +116,18 @@ function Work({initial,switchTo,identity,logout,suspended}:{initial:Draft;switch
   const warn=(ev:BeforeUnloadEvent)=>{if(edit.current!==savedEdit.current&&edit.current>0){ev.preventDefault();ev.returnValue=true}}
   addEventListener('beforeunload',warn);return()=>removeEventListener('beforeunload',warn)
  },[])
+ useEffect(()=>{
+  if(suspended)return
+  const path=()=>'/editor/'+(saved.current?.id||'new')
+  history.replaceState(null,'',path());document.title='编辑文稿 · 青简'
+  const back=()=>{
+   const target=location.pathname
+   history.replaceState(null,'',path())
+   void navigate(async()=>onHistory(target))
+  }
+  addEventListener('popstate',back)
+  return()=>removeEventListener('popstate',back)
+ },[suspended])
  async function refresh(offset=0){
   try{const page=await listDrafts(offset);setDrafts(old=>offset?[...old,...page.items]:page.items);setMore(page.more)}catch(err){notify((err as Error).message)}
  }
@@ -197,7 +212,7 @@ function Work({initial,switchTo,identity,logout,suspended}:{initial:Draft;switch
  }})}
  }catch(err){setError((err as Error).message)}finally{setBusy(false)}}
  const active=selected(e),wordCount=e.getText().replace(/\s/g,'').length
- return <><style>{scoped(sheet(style))}</style><header className="studio-header"><div className="brand"><span><Feather size={22}/></span>青简</div><i/><button className="fileTitle" onClick={()=>setTab(5)}>{title||'未命名文稿'}</button><button className="saved" aria-label={`手动保存：${status}`} onClick={()=>void save(true)}><CheckCheck size={15}/>{status}</button><div className="spacer"/><button className="plain" aria-label="新建" onClick={()=>void navigate(async()=>switchTo(draft('',[paragraph('')])))}><FilePlus/>新建</button><button className="plain header-check" aria-label="排版检查" onClick={()=>inspect('排版检查')}><ClipboardCheck/>排版检查</button><button className="outline header-preview" aria-label="预览" onClick={()=>inspect('手机预览')}><Smartphone/><span>预览</span></button><button className="primary header-copy" aria-label="复制到公众号" onClick={()=>inspect('复制')}><Copy/><span>复制到公众号</span></button><button className="toggle" aria-label="切换属性面板" onClick={()=>setAside(!aside)}><PanelRight/></button><span className="workspace-user" title={identity.user.name}>{identity.user.name}</span><button className="icon workspace-logout" title="退出登录" aria-label="退出登录" disabled={navigation} onClick={()=>void navigate(logout)}><LogOut size={18}/></button></header>
+ return <><style>{scoped(sheet(style))}</style><header className="studio-header"><div className="brand"><span><Feather size={22}/></span>青简</div><i/><button className="plain center-back" aria-label="返回文稿中心" title="返回文稿中心" onClick={()=>void navigate(async()=>onHome())}><ArrowLeft/>文稿中心</button><button className="fileTitle" onClick={()=>setTab(5)}>{title||'未命名文稿'}</button><button className="saved" aria-label={`手动保存：${status}`} onClick={()=>void save(true)}><CheckCheck size={15}/>{status}</button><div className="spacer"/><button className="plain" aria-label="新建" onClick={()=>void navigate(async()=>switchTo(draft('',[paragraph('')])))}><FilePlus/>新建</button><button className="plain header-check" aria-label="排版检查" onClick={()=>inspect('排版检查')}><ClipboardCheck/>排版检查</button><button className="outline header-preview" aria-label="预览" onClick={()=>inspect('手机预览')}><Smartphone/><span>预览</span></button><button className="primary header-copy" aria-label="复制到公众号" onClick={()=>inspect('复制')}><Copy/><span>复制到公众号</span></button><button className="toggle" aria-label="切换属性面板" onClick={()=>setAside(!aside)}><PanelRight/></button><span className="workspace-user" title={identity.user.name}>{identity.user.name}</span><button className="icon workspace-logout" title="退出登录" aria-label="退出登录" disabled={navigation} onClick={()=>void navigate(logout)}><LogOut size={18}/></button></header>
  <div inert={navigation} className={'work '+(aside?'showProps':'')+(tab<0?' miniNav':'')}><nav>{tabs.map(([name,Icon],i)=><button key={name} className={tab===i?'active':''} onClick={()=>{setTab(tab===i?-1:i);setAside(false)}}><Icon size={21}/>{name}</button>)}</nav>
  {tab>=0&&<aside className="library">{tab===0?<Library editor={e} s={style}/>:tab===1?<Templates editor={e} s={style} newSample={id=>open(sample(id))}/>:tab===3?<Covers value={cover} onChange={setCover} title={title} s={style}/>:tab===4?<div className="pane stack scroller"><h2>导入文稿</h2><label className="outline picker"><Upload/>选择 TXT / Markdown<input hidden type="file" accept=".txt,.md,.markdown" onChange={async ev=>{const f=ev.target.files?.[0];if(f){setSource(await f.text());markdown(!/\.txt$/i.test(f.name))}}}/></label><textarea className="field" placeholder="在这里粘贴原文" rows={12} value={source} onChange={ev=>setSource(ev.target.value)}/><label><input type="checkbox" checked={mdMode} onChange={ev=>markdown(ev.target.checked)}/> 识别 Markdown 格式</label><button className="primary" disabled={!source.trim()} onClick={()=>{const unknown=new Set<string>();const content=parseArticle(source,mdMode,unknown);open(draft('',content,style,source));if(unknown.size)notify('未识别或未闭合的素材已保留为原文：'+[...unknown].join('、'))}}>导入为新稿</button>{initial.original&&<><h3>原稿对照</h3><pre>{initial.original}</pre></>}</div>:tab===5?<div className="pane scroller stack"><h2>我的草稿</h2><p className="muted">{identity.user.name}的个人空间 · 已保存的内容可换设备继续编辑。</p><button className="outline" onClick={()=>void backup()}>下载当前稿件备份</button>{!drafts.length&&<p className="muted">还没有已保存草稿，开始写作或从模板新建。</p>}{drafts.map(d=><button className="draft" key={d.id} onClick={()=>openSaved(d.id)}>{d.title||'未命名文稿'}{d.id===saved.current?.id?' · 当前':''}<small>{new Date(d.updated).toLocaleString()}</small></button>)}{more&&<button className="outline" onClick={()=>void refresh(drafts.length)}>加载更多</button>}</div>:<div className="pane stack scroller"><AISettings busy={writingLocked} onChange={()=>{recognition.toggle(false,[]);allowVision(false);setError('');propose(null)}}/>
  <div>
@@ -273,10 +288,32 @@ function Work({initial,switchTo,identity,logout,suspended}:{initial:Draft;switch
  </>
 }
 function PersonalSpace({identity,logout,suspended}:{identity:Identity;logout:()=>Promise<void>;suspended:boolean}){
- const [current,switchTo]=useState<Draft>(),[error,setError]=useState('')
- function load(){listDrafts().then(async({items})=>items.length?openDraft(items[0].id):draft('',[paragraph('')])).then(switchTo).catch(err=>setError(err.message))}
- useEffect(()=>{if(!suspended&&!current)load()},[suspended])
- if(!current)return <div className="workspace-loading">{error?<><p role="alert">{error}</p><button className="outline" onClick={()=>{setError('');load()}}>重试</button><button className="link" onClick={()=>void logout()}>退出登录</button></>:<p role="status">正在打开个人空间…</p>}</div>
- return <Work key={current.id+'-'+(current.version??0)} initial={current} switchTo={switchTo} identity={identity} logout={logout} suspended={suspended}/>
+ const [current,setCurrent]=useState<Draft>(),[error,setError]=useState('')
+ const [path,setPath]=useState(location.pathname)
+ function visit(target:string,replace=false){
+  const next=/^\/editor\/(new|[a-f0-9-]{36})$/i.test(target)?target:'/workspace'
+  history[replace?'replaceState':'pushState'](null,'',next)
+  setError('');setCurrent(undefined);setPath(next)
+ }
+ function switchTo(d:Draft){
+  const next='/editor/'+(d.version?d.id:'new')
+  if(location.pathname!==next)history.pushState(null,'',next)
+  setPath(next);setCurrent(d)
+ }
+ useEffect(()=>{
+  if(suspended||current)return
+  const back=()=>visit(location.pathname,true)
+  addEventListener('popstate',back)
+  let active=true
+  if(!path.startsWith('/editor/')){
+   history.replaceState(null,'','/workspace');document.title='文稿中心 · 青简'
+  }else if(path==='/editor/new')setCurrent(draft('',[paragraph('')]))
+  else openDraft(path.slice(8)).then(d=>{if(active)setCurrent(d)}).catch(err=>{if(active)setError(err.message)})
+  return()=>{active=false;removeEventListener('popstate',back)}
+ },[path,suspended,current])
+ if(current)return <Work key={current.id+'-'+(current.version??0)} initial={current} switchTo={switchTo} identity={identity} logout={logout} suspended={suspended} onHome={()=>visit('/workspace')} onHistory={target=>visit(target,true)}/>
+ if(error)return <div className="workspace-loading"><p role="alert">{error}</p><button className="outline" onClick={()=>visit('/workspace',true)}>返回文稿中心</button></div>
+ if(path.startsWith('/editor/'))return <div className="workspace-loading" role="status">正在打开文稿…</div>
+ return <DraftCenter key={identity.workspace} identity={identity} logout={logout} visit={visit}/>
 }
 createRoot(document.getElementById('root')!).render(<><WorkspaceGate>{(identity,logout,suspended)=><PersonalSpace key={identity.user.id} identity={identity} logout={logout} suspended={suspended}/>}</WorkspaceGate><Toast/></>)

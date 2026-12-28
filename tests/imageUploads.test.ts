@@ -4,6 +4,7 @@ import {extensions,exportBody,materialNode,paragraph} from '../src/document'
 import {imageTextRaw} from '../src/materials'
 import {initialStyle} from '../src/themes'
 import {bodyImages,uploadImage} from '../src/imageUploads'
+import {draftImages} from '../src/DraftCenter'
 import {assetPath} from '../src/draftStorage'
 import {prepareRichTextForCopy} from '../src/vendor/core/clipboard'
 
@@ -114,4 +115,12 @@ it('七牛云查询出错、结果不明或等待期间关闭，不上传原图'
  await expect(uploadImage(first,vi.fn().mockReturnValueOnce(true).mockReturnValue(false))).rejects.toThrow('取消')
  expect(request.mock.calls.map(([path])=>path)).toEqual(Array(3).fill('/api/images/lookup'))
  expect(storage.size).toBe(0)
+})
+
+it('文稿中心只收集正文实际配图，组图去重且备选素材单列',()=>{
+ const [one,two,spare]=[1,2,3].map(n=>'/api/assets/12345678-1234-4321-8123-123456789ab'+n)
+ const raw=imageTextRaw([{src:one,alt:'甲'},{src:two,alt:'乙'}],'图注')
+ const content=[paragraph(spare),{type:'image',attrs:{src:one,caption:spare}},materialNode({key:'jinshu/img-double',params:{},raw}),{type:'image',attrs:{src:url}}]
+ const photos=[one,spare].map((src,i)=>({id:'P'+i,src,description:''}))
+ expect(draftImages({doc:{type:'doc',attrs:{design:initialStyle},content},photos})).toEqual({used:[one,two],spare:[spare],external:[url]})
 })

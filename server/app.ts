@@ -41,7 +41,10 @@ export async function createApp(env:Env){
   installWorkspace(app,store,auth)
   installAPI(app,env,store,auth,models)
   const root=resolve('dist')
-  if(existsSync(resolve(root,'index.html')))await app.register(staticFiles,{root,index:['index.html'],dotfiles:'ignore',cacheControl:false})
+  if(existsSync(resolve(root,'index.html'))){
+   await app.register(staticFiles,{root,index:['index.html'],dotfiles:'ignore',cacheControl:false})
+   for(const path of ['/login','/workspace','/editor/:id'])app.get(path,async(_req,reply)=>reply.type('text/html').sendFile('index.html'))
+  }
   return app
  }catch(err){await app.close();throw err}
 }

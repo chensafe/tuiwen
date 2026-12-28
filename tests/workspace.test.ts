@@ -1,6 +1,6 @@
 // @vitest-environment node
 import {beforeEach,afterEach,expect,it,vi} from 'vitest'
-import {mkdtempSync,rmSync,readFileSync,cpSync} from 'node:fs'
+import {mkdtempSync,rmSync,readFileSync,cpSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import type {FastifyInstance} from 'fastify'
@@ -77,6 +77,13 @@ it('草稿和原图按账号隔离，版本冲突不覆盖，备份后可在新�
  expect((await update(a,'第二台过期')).statusCode).toBe(409)
  const list=await app.inject({url:'/api/drafts',headers:a})
  expect(list.json().items[0]).not.toHaveProperty('doc')
+ expect(list.json()).toMatchObject({total:1,items:[{assetCount:1}]})
+ const download=url+'?download=1'
+ expect((await app.inject({url:download,headers:b})).statusCode).toBe(404)
+ expect((await app.inject({url:download})).statusCode).toBe(401)
+ const original=await app.inject({url:download,headers:a})
+ expect(original.headers['content-disposition']).toBe(`attachment; filename="${assetId}.png"`)
+ expect(original.rawPayload).toEqual(png)
  await app.close();const copy=join(root,'restored');cpSync(dir,copy,{recursive:true});app=await start(copy)
  expect((await app.inject({url:endpoint,headers:a})).statusCode).toBe(401)
  const resumed=await session()
@@ -150,4 +157,29 @@ it('个人模型按当前用户调用，密钥不回显、更换地址不能沿�
  expect((await action(a,{action:'reset'})).json().ready).toBe(false)
  expect((await calls(a)).statusCode).toBe(503)
  expect((await action(b,{action:'read'})).json().model).toBe('model-b')
+})
+
+it('文稿中心按保存时间倒序分页，统计不包含其他账号',async()=>{
+ const a=await session(),b=await session('1002')
+ vi.useFakeTimers({toFake:['Date']})
+ for(let i=0;i<51;i++){
+  vi.setSystemTime(Date.now()+1000)
+  const created=await app.inject({method:'POST',url:'/api/drafts',headers:a,payload:{...draft,title:String(i)}})
+  expect(created.statusCode).toBe(201)
+ }
+ const first=(await app.inject({url:'/api/drafts',headers:a})).json()
+ expect(first).toMatchObject({total:51,more:true})
+ expect(first.items).toHaveLength(50)
+ expect(first.items[0].title).toBe('50')
+ expect((await app.inject({url:'/api/drafts?offset=50',headers:a})).json()).toMatchObject({total:51,more:false,items:[{title:'0'}]})
+ expect((await app.inject({url:'/api/drafts',headers:b})).json()).toEqual({total:0,more:false,items:[]})
+})
+
+it.runIf(existsSync('dist/index.html'))('工作台和文稿深链接可直接打开前端页面',async()=>{
+ for(const url of ['/login','/workspace','/editor/new','/editor/00000000-0000-4000-8000-000000000000']){
+  const response=await app.inject({url})
+  expect(response.statusCode).toBe(200)
+  expect(response.headers['content-type']).toContain('text/html')
+  expect(response.body).toContain('<div id=\"root\"></div>')
+ }
 })

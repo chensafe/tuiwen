@@ -47,7 +47,10 @@ export function createStore(directory:string){
  const find=db.prepare('SELECT data,version,updated FROM drafts WHERE owner_id=? AND id=?')
  const insert=db.prepare('INSERT INTO drafts(id,owner_id,title,version,updated,data) VALUES(?,?,?,1,?,?)')
  const update=db.prepare('UPDATE drafts SET title=?, version=version+1, updated=?, data=? WHERE owner_id=? AND id=? AND version=?')
- const list=db.prepare('SELECT id,title,version,updated FROM drafts WHERE owner_id=? ORDER BY updated DESC,id LIMIT ? OFFSET ?')
+ const list=db.prepare(`SELECT id,title,version,updated,
+  (SELECT count(*) FROM draft_assets WHERE draft_id=drafts.id) AS assetCount
+  FROM drafts WHERE owner_id=? ORDER BY updated DESC,id LIMIT ? OFFSET ?`)
+ const count=db.prepare('SELECT count(*) FROM drafts WHERE owner_id=?').pluck()
  const link=db.prepare('INSERT INTO draft_assets VALUES(?,?)')
  const unlink=db.prepare('DELETE FROM draft_assets WHERE draft_id=?')
  const getAsset=db.prepare('SELECT id,mime,hash,width,height FROM assets WHERE owner_id=? AND id=?')
@@ -108,6 +111,7 @@ export function createStore(directory:string){
   use:(id:number,owner:number,now:number)=>usage.run(id,owner,now,now)
  }
  return {close:()=>db.close(),assets,qiniu,user(id:number,name:string){userStmt.run(id,name);return {id,name}},draft,writeDraft,
+  count:(owner:number)=>count.get(owner),
   list:(owner:number,limit:number,offset:number)=>list.all(owner,limit,offset),asset,
   findAsset:(owner:number,hash:string)=>hashAsset.get(owner,hash) as Asset|undefined,
   addAsset:(owner:number,a:Asset)=>addAsset.run(a.id,owner,a.mime,a.hash,a.width,a.height),

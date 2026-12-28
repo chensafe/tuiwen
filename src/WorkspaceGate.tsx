@@ -8,6 +8,12 @@ type Props={children:(identity:Identity,logout:()=>Promise<void>,suspended:boole
 export function WorkspaceGate({children}:Props){
  const [signed,setSigned]=useState<Identity>(),[locked,setLocked]=useState(true),[loading,setLoading]=useState(true),[error,setError]=useState('')
  const current=useRef<Identity>(undefined),sequence=useRef(0),signing=useRef(false)
+ useEffect(()=>{
+  if(loading||!locked)return
+  const loginPath=()=>{history.replaceState(null,'','/login');document.title='登录 · 青简'}
+  loginPath();addEventListener('popstate',loginPath)
+  return()=>removeEventListener('popstate',loginPath)
+ },[loading,locked])
  async function activate(value:Identity,seq:number){
   if(seq!==sequence.current)return
   setWorkspace(value)

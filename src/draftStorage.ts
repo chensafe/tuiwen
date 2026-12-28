@@ -4,8 +4,8 @@ import type {LocalPhoto,WritingDocument} from './contracts'
 import {apiRequest,send,workspaceSignal} from './studioApi'
 
 export type Draft={version?:number;autoUpload?:boolean;documents?:WritingDocument[];photos?:LocalPhoto[];writing?:string;id:string;title:string;doc:JSONContent;cover:typeof defaultCover;original:string;updated:number}
-export type DraftSummary={id:string;title:string;version:number;updated:number}
-export const listDrafts=(offset=0)=>apiRequest<{items:DraftSummary[];more:boolean}>(`drafts?offset=${offset}`)
+export type DraftSummary={id:string;title:string;version:number;updated:number;assetCount:number}
+export const listDrafts=(offset=0)=>apiRequest<{items:DraftSummary[];more:boolean;total:number}>(`drafts?offset=${offset}`)
 export const openDraft=(id:string)=>apiRequest<Draft>('drafts/'+id)
 export const assetPath=/^\/api\/assets\/([a-f0-9-]{36})$/i
 export const imageData=/data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}/gi
