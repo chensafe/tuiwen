@@ -12,6 +12,7 @@ import {defaultAssetBase} from './vendor/core/assets'
 import {inlineCss} from './vendor/core/render/inline'
 import {lintHtml} from './vendor/core/lint'
 import {bodyImages} from './imageUploads'
+import {assetPath} from './draftStorage'
 import {initialStyle,sheet,type ArticleStyle} from './themes'
 import {registry,renderMaterial,sanitize,type Material} from './materials'
 import {verifyLayout} from './contracts'
@@ -125,7 +126,11 @@ export function exportBody(e:Editor,style:ArticleStyle=e.state.doc.attrs.design,
  })
  inlineCss(wrap,sheet(style))
  if(urls?.size)bodyImages(wrap,urls)
- for(const el of [wrap,...wrap.querySelectorAll('*')]){for(const a of [...el.attributes])if(/^(class|id|contenteditable|draggable|tabindex|data-.*)$/i.test(a.name))el.removeAttribute(a.name);if(el instanceof HTMLImageElement&&el.src)el.src=el.src}
+ for(const el of [wrap,...wrap.querySelectorAll('*')]){
+  for(const a of [...el.attributes])if(/^(class|id|contenteditable|draggable|tabindex|data-.*)$/i.test(a.name))el.removeAttribute(a.name)
+  // Keep private asset paths recognizable by the copy workflow, even on a named intranet host.
+  if(el instanceof HTMLImageElement&&el.src&&!assetPath.test(el.getAttribute('src')||''))el.src=el.src
+ }
  const text=[...wrap.children].map(n=>n.textContent).join('\n')
  ;[...wrap.children].forEach((child,index)=>{for(const issue of lintHtml(child.outerHTML))issues.push({index,message:issue.message})})
  return {html:sanitize(wrap.outerHTML),text,issues}

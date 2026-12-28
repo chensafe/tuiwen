@@ -4,6 +4,7 @@ import {extensions,exportBody,materialNode,paragraph} from '../src/document'
 import {imageTextRaw} from '../src/materials'
 import {initialStyle} from '../src/themes'
 import {bodyImages,uploadImage} from '../src/imageUploads'
+import {assetPath} from '../src/draftStorage'
 import {prepareRichTextForCopy} from '../src/vendor/core/clipboard'
 
 const storage=vi.hoisted(()=>new Map<string,string>())
@@ -27,6 +28,21 @@ it('只取实际显示的正文原图和组图，导出时替换，原稿、图�
   expect(result.html).toContain(unused)
   expect(result.html).toContain('照片')
   expect(e.getJSON()).toEqual(before)
+ }finally{e.destroy()}
+})
+
+it('复制私有图片只提交素材编号，不下载原图或把工作台地址写入正文',async()=>{
+ vi.stubEnv('IMAGE_PROVIDER','qiniu')
+ const assetId='12345678-1234-4321-8123-123456789abc',src='/api/assets/'+assetId
+ const e=new Editor({element:document.createElement('div'),extensions,content:{type:'doc',attrs:{design:initialStyle},content:[{type:'image',attrs:{src}}]}})
+ try{
+  const exported=exportBody(e,initialStyle)
+  const result=await prepareRichTextForCopy(exported.html,uploadImage,s=>assetPath.test(s))
+  expect(request).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledWith('/api/images',expect.objectContaining({body:JSON.stringify({assetId})}))
+  expect(result.html).toContain(url)
+  expect(result.html).not.toContain('/api/assets/')
+  expect(result.unresolved).toEqual([])
  }finally{e.destroy()}
 })
 
