@@ -89,7 +89,8 @@ export function installWorkspace(app:FastifyInstance,store:Store,auth:ReturnType
   return reply.type(a.mime).header('Cross-Origin-Resource-Policy','same-origin').send(createReadStream(join(store.assets,a.id)))
  })
 }
-export async function assetData(store:Store,a:{id:string;mime:string}){
+export async function assetBytes(store:Store,a:{id:string;hash:string}){
  const bytes=await readFile(join(store.assets,a.id))
- return `data:${a.mime};base64,${bytes.toString('base64')}`
+ if(createHash('sha256').update(bytes).digest('hex')!==a.hash)throw Error('原图校验失败')
+ return bytes
 }

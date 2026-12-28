@@ -11,6 +11,24 @@ const migration1=`
  CREATE INDEX drafts_by_owner ON drafts(owner_id,updated DESC,id);
  CREATE TABLE assets(id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id), mime TEXT NOT NULL, hash TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, UNIQUE(owner_id,hash));
  CREATE TABLE draft_assets(draft_id TEXT NOT NULL REFERENCES drafts(id), asset_id TEXT NOT NULL REFERENCES assets(id), PRIMARY KEY(draft_id,asset_id));`
+const migration2=`
+ CREATE TABLE qiniu_folders(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL UNIQUE REFERENCES users(id));
+ CREATE TABLE qiniu_images(
+  id INTEGER PRIMARY KEY, bucket TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL,
+  object_key TEXT NOT NULL, uploader_id INTEGER REFERENCES users(id), bytes INTEGER, uploaded INTEGER,
+  UNIQUE(bucket,prefix,hash), UNIQUE(bucket,object_key));
+ CREATE TABLE qiniu_usage(
+  image_id INTEGER NOT NULL REFERENCES qiniu_images(id), owner_id INTEGER NOT NULL REFERENCES users(id),
+  first_used INTEGER NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY(image_id,owner_id));
+ CREATE INDEX qiniu_by_owner ON qiniu_usage(owner_id,last_used DESC);
+ CREATE VIEW draft_qiniu_images AS
+  SELECT d.draft_id, a.owner_id, u.image_id FROM draft_assets d
+   JOIN assets a ON a.id=d.asset_id JOIN qiniu_usage u ON u.owner_id=a.owner_id
+   JOIN qiniu_images i ON i.id=u.image_id AND i.hash=a.hash
+  UNION
+  SELECT d.id,d.owner_id,i.id FROM drafts d JOIN qiniu_images i ON instr(d.data,'/'||i.object_key)>0
+   WHERE i.uploaded IS NOT NULL;`
+
 export type Asset={id:string;mime:string;hash:string;width:number;height:number}
 export function createStore(directory:string){
  const root=resolve(directory),assets=join(root,'assets')
@@ -19,8 +37,11 @@ export function createStore(directory:string){
  try{
   db.pragma('foreign_keys = ON');db.pragma('journal_mode = WAL')
   const version=db.pragma('user_version',{simple:true})
-  if(version===0)db.transaction(()=>{db.exec(migration1);db.pragma('user_version = 1')})()
-  else if(version!==1)throw Error('数据库版本不受此版本青简支持。')
+  if(version===0||version===1)db.transaction(()=>{
+   if(version===0)db.exec(migration1)
+   db.exec(migration2);db.pragma('user_version = 2')
+  })()
+  else if(version!==2)throw Error('数据库版本不受此版本青简支持。')
  }catch(err){db.close();throw err}
  const userStmt=db.prepare('INSERT INTO users(id,name) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name')
  const find=db.prepare('SELECT data,version,updated FROM drafts WHERE owner_id=? AND id=?')
@@ -58,7 +79,35 @@ export function createStore(directory:string){
  const putAI=db.prepare('INSERT INTO user_ai_settings VALUES(?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET url=excluded.url,model=excluded.model,secret=excluded.secret')
  const clearAI=db.prepare('DELETE FROM user_ai_settings WHERE owner_id=?')
  const addAsset=db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)')
- return {close:()=>db.close(),assets,user(id:number,name:string){userStmt.run(id,name);return {id,name}},draft,writeDraft,
+ const folder=db.prepare('INSERT INTO qiniu_folders(owner_id) VALUES(?) ON CONFLICT(owner_id) DO NOTHING')
+ const folderId=db.prepare('SELECT id FROM qiniu_folders WHERE owner_id=?').pluck()
+ const image=db.prepare('SELECT object_key FROM qiniu_images WHERE bucket=? AND prefix=? AND hash=?').pluck()
+ const reserve=db.prepare(`INSERT INTO qiniu_images(bucket,prefix,hash,object_key,uploader_id,bytes)
+  VALUES(?,?,?,?,?,?) ON CONFLICT(bucket,prefix,hash) DO NOTHING`)
+ const confirm=db.prepare(`INSERT INTO qiniu_images(bucket,prefix,hash,object_key,bytes,uploaded)
+  VALUES(?,?,?,?,?,?) ON CONFLICT(bucket,prefix,hash) DO UPDATE SET
+  bytes=coalesce(qiniu_images.bytes,excluded.bytes), uploaded=coalesce(qiniu_images.uploaded,excluded.uploaded)
+  WHERE qiniu_images.object_key=excluded.object_key RETURNING id`).pluck()
+ const usage=db.prepare(`INSERT INTO qiniu_usage VALUES(?,?,?,?)
+  ON CONFLICT(image_id,owner_id) DO UPDATE SET last_used=excluded.last_used`)
+ const qiniu={
+  key:(bucket:string,prefix:string,hash:string)=>image.get(bucket,prefix,hash) as string|undefined,
+  // Reserve before sending bytes so a retry after a lost upload response checks the same key.
+  reserve:db.transaction((bucket:string,prefix:string,hash:string,owner:number,ext:string,bytes:number)=>{
+   folder.run(owner)
+   const user=String(folderId.get(owner)).padStart(3,'0')
+   const month=new Date(Date.now()+8*3600000).toISOString().slice(0,7).replace('-','/') // UTC+8
+   reserve.run(bucket,prefix,hash,`${prefix}/u_${user}/${month}/${hash}.${ext}`,owner,bytes)
+   return image.get(bucket,prefix,hash) as string
+  }),
+  confirm:(bucket:string,prefix:string,hash:string,key:string,bytes:number|null,uploaded:number)=>{
+   const id=confirm.get(bucket,prefix,hash,key,bytes,uploaded) as number|undefined
+   if(!id)throw Error('图床对象路径冲突')
+   return id
+  },
+  use:(id:number,owner:number,now:number)=>usage.run(id,owner,now,now)
+ }
+ return {close:()=>db.close(),assets,qiniu,user(id:number,name:string){userStmt.run(id,name);return {id,name}},draft,writeDraft,
   list:(owner:number,limit:number,offset:number)=>list.all(owner,limit,offset),asset,
   findAsset:(owner:number,hash:string)=>hashAsset.get(owner,hash) as Asset|undefined,
   addAsset:(owner:number,a:Asset)=>addAsset.run(a.id,owner,a.mime,a.hash,a.width,a.height),

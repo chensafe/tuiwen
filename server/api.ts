@@ -1,7 +1,7 @@
 import {AIError,chat,writingMessage,recognizePhotos} from './ai.js'
 import type {FastifyInstance} from 'fastify'
 import {createHash} from 'node:crypto'
-import {assetData,imageLimit,validateImage} from './workspace.js'
+import {assetBytes,validateImage} from './workspace.js'
 import {HttpError} from './errors.js'
 import type {installAuth,Env} from './auth.js'
 import type {Store} from './store.js'
@@ -10,13 +10,14 @@ import {draftInput,editInput,editResult,layoutInput,maxPhotos,maxPreviewLength,r
 import {z} from 'zod'
 import {scenes} from '../src/prompts.js'
 import {generateDraft} from './writing.js'
-import {findQiniuImage,uploadToQiniu} from './qiniu.js'
+import {qiniuPublisher} from './qiniu.js'
 
 // 逐张 JPEG 预览之外，为文稿、图片说明及 JSON 转义预留空间。
 const writingLimit=maxPhotos*maxPreviewLength+500000
 
 export function installAPI(app:FastifyInstance,env:Env,store:Store,auth:ReturnType<typeof installAuth>,settings:ReturnType<typeof personalModels>){
  const qiniuEnabled=env.STUDIO_UPLOAD_PROVIDER==='qiniu'
+ const publish=qiniuPublisher(store.qiniu)
  const prefix=(env.STUDIO_QINIU_PREFIX||'qingjian').replace(/\/$/,'')
  const target=qiniuEnabled?[env.STUDIO_QINIU_BUCKET,env.STUDIO_QINIU_DOMAIN]:[env.STUDIO_UPLOAD_URL]
  if(qiniuEnabled&&prefix!=='qingjian')target.push(prefix)
@@ -49,12 +50,20 @@ export function installAPI(app:FastifyInstance,env:Env,store:Store,auth:ReturnTy
     if(lookup&&env.STUDIO_UPLOAD_PROVIDER!=='qiniu')return reply(400,{error:'当前图床不支持查询。'})
     const assetId=body.assetId
     const asset=assetId===undefined?undefined:store.asset(owner,z.uuid().safeParse(assetId).data||'')
-    const image=!lookup&&asset?await assetData(store,asset):body.image
-    if(!auth.active(req,session))throw new HttpError(401,'会话已失效，请重新登录。')
-    if(!lookup&&typeof image==='string'&&/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)&&!asset)validateImage(Buffer.from(image.slice(image.indexOf(',')+1),'base64'),image.slice(5,image.indexOf(';')))
-    if(!lookup&&(typeof image!=='string'||!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)))return reply(400,{error:'请提供 JPG、PNG、WebP 或 GIF 图片。'})
-    if(env.STUDIO_UPLOAD_PROVIDER==='qiniu'){
-     if(!lookup&&Buffer.byteLength(image.slice(image.indexOf(',')+1),'base64')>imageLimit)return reply(413,{error:'图片超过大小限制。'})
+    function checkSession(){if(!auth.active(req,session))throw new HttpError(401,'会话已失效，请重新登录。')}
+    let hash=asset?.hash??body.hash,mime=asset?.mime??body.mime
+    let read:undefined|(()=>Promise<Buffer<ArrayBuffer>>)
+    if(!lookup&&asset)read=()=>assetBytes(store,asset)
+    if(!lookup&&!asset){
+     const image=body.image
+     if(typeof image!=='string'||!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image))return reply(400,{error:'请提供 JPG、PNG、WebP 或 GIF 图片。'})
+     const bytes=Buffer.from(image.slice(image.indexOf(',')+1),'base64')
+     mime=image.slice(5,image.indexOf(';'))
+     validateImage(bytes,mime)
+     hash=createHash('sha256').update(bytes).digest('hex')
+     read=async()=>bytes
+    }
+    if(qiniuEnabled){
      const {STUDIO_QINIU_ACCESS_KEY:accessKey,STUDIO_QINIU_SECRET_KEY:secretKey,STUDIO_QINIU_BUCKET:bucket,STUDIO_QINIU_DOMAIN:domain}=env
      const region=env.STUDIO_QINIU_REGION||'z0'
      if(!accessKey||!secretKey||!bucket||!domain)return reply(503,{error:'尚未配置完整七牛云图床信息。'})
@@ -63,19 +72,13 @@ export function installAPI(app:FastifyInstance,env:Env,store:Store,auth:ReturnTy
      const parsedDomain=URL.canParse(domain)?new URL(domain):null
      if(!parsedDomain||parsedDomain.protocol!=='https:'||parsedDomain.username||parsedDomain.password||parsedDomain.pathname!=='/'||parsedDomain.search||parsedDomain.hash)return reply(503,{error:'七牛云图片域名必须是无路径、凭据或参数的 HTTPS 地址。'})
      const qiniu={accessKey,secretKey,bucket,domain:parsedDomain.origin,region,prefix}
-     if(lookup){
-      const {cached}=body,hash=asset?.hash??body.hash,mime=asset?.mime??body.mime
-      if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||typeof mime!=='string'||!/^image\/(png|jpeg|webp|gif)$/.test(mime))return reply(400,{error:'图片标识无效。'})
-      return reply(200,{url:await findQiniuImage(qiniu,hash,mime,cached,signal)})
-     }
-     const hash=asset?.hash??createHash('sha256').update(Buffer.from(image.slice(image.indexOf(',')+1),'base64')).digest('hex')
-     const mime=asset?.mime??image.slice(5,image.indexOf(';'))
-     const found=await findQiniuImage(qiniu,hash,mime,undefined,signal)
-     if(!auth.active(req,session))throw new HttpError(401,'会话已失效，请重新登录。')
-     return reply(200,{url:found??await uploadToQiniu(qiniu,image,signal)})
+     if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||typeof mime!=='string'||!/^image\/(png|jpeg|webp|gif)$/.test(mime))return reply(400,{error:'图片标识无效。'})
+     return reply(200,{url:await publish(qiniu,owner,{hash,mime,read,cached:body.cached},signal,checkSession)})
     }
     if(env.STUDIO_UPLOAD_PROVIDER&&env.STUDIO_UPLOAD_PROVIDER!=='custom')return reply(503,{error:'不支持的图床类型。'})
     if(!env.STUDIO_UPLOAD_URL)return reply(503,{error:'尚未配置图床。图片已保留在本地，可在右侧填写公开图片地址。'})
+    const image=asset?`data:${asset.mime};base64,${(await assetBytes(store,asset)).toString('base64')}`:body.image
+    checkSession()
     const r=await fetch(env.STUDIO_UPLOAD_URL,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:`Bearer ${env.STUDIO_UPLOAD_TOKEN}`},body:JSON.stringify({image}),signal})
     if(!r.ok)throw Error();return reply(200,{url:z.url({protocol:/^https$/}).parse((await r.json()).url)})
    }

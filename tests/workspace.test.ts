@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync,readFileSync,cpSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import type {FastifyInstance} from 'fastify'
+import Database from 'better-sqlite3'
 import {createApp} from '../server/app'
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
@@ -82,6 +83,53 @@ it('草稿和原图按账号隔离，版本冲突不覆盖，备份后可在新�
  expect((await app.inject({url:endpoint,headers:resumed})).json()).toMatchObject({title:'第一台保存',photos:data.photos,version:2})
  expect((await app.inject({url,headers:resumed})).rawPayload).toEqual(png)
 })
+it('旧库升级保留私有草稿，同图跨账号只发布一次，草稿引用按各自保存结果更新',async()=>{
+ const old=await session()
+ const first=(await asset(old)).json()
+ const withImage=(src:string)=>({...draft,photos:[{id:'P1',description:'图片',src}]})
+ const create=(headers:Record<string,string>,src:string)=>app.inject({method:'POST',url:'/api/drafts',headers,payload:withImage(src)})
+ const saved=(await create(old,first.url)).json()
+ await app.close()
+ const file=join(dir,'studio.sqlite'),v1=new Database(file)
+ v1.exec('DROP VIEW draft_qiniu_images; DROP TABLE qiniu_usage; DROP TABLE qiniu_images; DROP TABLE qiniu_folders; PRAGMA user_version=1')
+ v1.close()
+ app=await start(dir)
+ const a=await session(),b=await session('1002')
+ const second=(await asset(b)).json()
+ expect(first.id).not.toBe(second.id)
+ const endpoint='/api/drafts/'+saved.id
+ expect((await app.inject({url:endpoint,headers:a})).json().photos[0].src).toBe(first.url)
+ expect((await app.inject({url:first.url,headers:b})).statusCode).toBe(404)
+ let key='',uploads=0
+ vi.stubGlobal('fetch',async(input:string|URL,init?:RequestInit)=>{
+  const host=new URL(input).hostname
+  if(host.endsWith('qiniuapi.com'))return key?Response.json({hash:'etag'}):{status:612}
+  if(host==='up.qiniup.com'){
+   const form=init!.body as FormData
+   key=String(form.get('key'));uploads++
+   return Response.json({key})
+  }
+  return fetcher(input,init)
+ })
+ const publish=(headers:Record<string,string>,assetId:string)=>app.inject({method:'POST',url:'/api/images',headers,payload:{assetId}})
+ const url=(await publish(a,first.id)).json().url
+ expect(url).toMatch(/^https:\/\/img\.example\/qingjian\/u_001\/\d{4}\/\d{2}\/[a-f0-9]{64}\.png$/)
+ expect((await publish(b,second.id)).json().url).toBe(url)
+ expect(uploads).toBe(1)
+ const other=(await create(b,second.url)).json()
+ const direct=(await create(b,url)).json()
+ const db=new Database(file,{readonly:true})
+ try{
+  expect(db.pragma('user_version',{simple:true})).toBe(2)
+  const links=db.prepare('SELECT draft_id FROM draft_qiniu_images').pluck()
+  expect(new Set(links.all())).toEqual(new Set([saved.id,other.id,direct.id]))
+  expect((await app.inject({method:'PUT',url:endpoint,headers:a,payload:{...draft,expectedVersion:saved.version}})).statusCode).toBe(200)
+  expect(new Set(links.all())).toEqual(new Set([other.id,direct.id]))
+  expect(db.prepare('SELECT count(*) FROM qiniu_usage').pluck().get()).toBe(2)
+  expect(db.pragma('foreign_key_check')).toEqual([])
+ }finally{db.close()}
+})
+
 it('个人模型按当前用户调用，密钥不回显、更换地址不能沿用、清除不回退',async()=>{
  const a=await session(),b=await session('1002')
  const action=(headers:Record<string,string>,payload:object)=>app.inject({method:'POST',url:'/api/ai-settings',headers,payload})

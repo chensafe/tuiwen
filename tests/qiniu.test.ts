@@ -1,29 +1,46 @@
 // @vitest-environment node
 import {createHash,createHmac} from 'node:crypto'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import Database from 'better-sqlite3'
 import Fastify,{type FastifyInstance} from 'fastify'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {installAPI} from '../server/api'
 import type {installAuth} from '../server/auth'
-import type {Store} from '../server/store'
+import {createStore} from '../server/store'
 import type {personalModels} from '../server/personalAI'
 
 const config={STUDIO_UPLOAD_PROVIDER:'qiniu',STUDIO_QINIU_ACCESS_KEY:'demo-ak',STUDIO_QINIU_SECRET_KEY:'demo-sk',STUDIO_QINIU_BUCKET:'demo-bucket',STUDIO_QINIU_DOMAIN:'https://img.example.com/',STUDIO_UPLOAD_URL:'https://custom.example.com/'}
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const hash=createHash('sha256').update(Buffer.from(png.split(',')[1],'base64')).digest('hex')
 const keyPath=`qingjian/sha256/${hash}.png`
+const archive=`qingjian/u_001/2027/01/${hash}.png`
 const lookup={hash,mime:'image/png'}
 const http=vi.fn()
 const apps:FastifyInstance[]=[]
-beforeEach(()=>{vi.stubGlobal('fetch',http.mockReset())})
-afterEach(async()=>{await Promise.all(apps.splice(0).map(app=>app.close()));vi.unstubAllGlobals()})
+let dir:string
+beforeEach(()=>{
+ dir=mkdtempSync(join(tmpdir(),'qiniu-test-'))
+ vi.useFakeTimers({toFake:['Date']})
+ vi.setSystemTime(new Date('2026-12-31T16:01:00Z'))
+ vi.stubGlobal('fetch',http.mockReset())
+})
+afterEach(async()=>{
+ await Promise.all(apps.splice(0).map(app=>app.close()))
+ vi.useRealTimers();vi.unstubAllGlobals()
+ rmSync(dir,{recursive:true,force:true})
+})
 
-function images(env:Record<string,string>){
+function images(env:Record<string,string|undefined>){
  const app=Fastify()
  apps.push(app)
- const auth={requireSession:async()=>({user:{id:1}}),limit:()=>{},active:()=>true} as unknown as ReturnType<typeof installAuth>
- installAPI(app,env,{} as Store,auth,{} as ReturnType<typeof personalModels>)
- return async(image=png,query?:object)=>{
-  const res=await app.inject({method:'POST',url:query?'/api/images/lookup':'/api/images',payload:query??{image}})
+ const store=createStore(dir)
+ app.addHook('onClose',async()=>store.close())
+ const auth={requireSession:async(req:{headers:Record<string,string>})=>({user:store.user(Number(req.headers.owner),'同学')}),limit:()=>{},active:()=>true} as unknown as ReturnType<typeof installAuth>
+ installAPI(app,env,store,auth,{} as ReturnType<typeof personalModels>)
+ return async(image=png,query?:object,owner=31001)=>{
+  const res=await app.inject({method:'POST',url:query?'/api/images/lookup':'/api/images',headers:{owner:String(owner)},payload:query??{image}})
   return {status:res.statusCode,body:res.json()}
  }
 }
@@ -35,7 +52,7 @@ it('使用限时、限定对象的七牛凭证和原图上传，只返回绑定�
  const [url,{body}]=http.mock.calls[1]
  expect(url).toBe('https://up.qiniup.com/')
  const key=body.get('key')
- expect(key).toBe(keyPath)
+ expect(key).toBe(archive)
  expect(result.body).toEqual({url:`https://img.example.com/${key}`})
  const [accessKey,signature,policy]=body.get('token').split(':')
  expect(accessKey).toBe('demo-ak')
@@ -50,7 +67,7 @@ it('使用限时、限定对象的七牛凭证和原图上传，只返回绑定�
 
 it('共享空间内查重、上传和复用都限定在指定目录，忽略旧目录的缓存',async()=>{
  const send=images({...config,STUDIO_QINIU_PREFIX:'tuiwen/'})
- const key='tuiwen/sha256/'+hash+'.png'
+ const key='tuiwen/u_001/2027/01/'+hash+'.png'
  const cached=config.STUDIO_QINIU_DOMAIN+'qingjian/2026-01-01/12345678-1234-1234-1234-123456789abc.png'
  http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce({status:612})
   .mockResolvedValueOnce(Response.json({key})).mockResolvedValueOnce(Response.json({hash:'etag'}))
@@ -61,7 +78,7 @@ it('共享空间内查重、上传和复用都限定在指定目录，忽略旧�
  expect(http).toHaveBeenCalledTimes(4)
  for(const i of [0,1,3]){
   const path=new URL(http.mock.calls[i][0]).pathname
-  expect(Buffer.from(path.slice('/stat/'.length),'base64url').toString()).toBe('demo-bucket:'+key)
+  expect(Buffer.from(path.slice('/stat/'.length),'base64url').toString()).toBe('demo-bucket:'+(i===3?key:'tuiwen/sha256/'+hash+'.png'))
  }
  const form=http.mock.calls[2][1].body
  expect(form.get('key')).toBe(key)
@@ -151,7 +168,69 @@ it('旧版随机地址仅允许查询当前域名下的历史图片',async()=>{
 it('并发写入收到 614 时复查成功才复用，不覆盖对象',async()=>{
  const send=images(config)
  http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce({status:614}).mockResolvedValueOnce(Response.json({hash:'etag'}))
- expect((await send()).body.url).toBe(config.STUDIO_QINIU_DOMAIN+keyPath)
+ expect((await send()).body.url).toBe(config.STUDIO_QINIU_DOMAIN+archive)
  http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce({status:614}).mockResolvedValueOnce({status:612})
  expect((await send()).status).toBe(502)
+})
+
+it('两人并发转存只上传一次，重启、跨月和更换域名后仍复用，分别记录使用时间',async()=>{
+ const send=images(config),first=Date.now()
+ const uploads:string[]=[]
+ http.mockImplementation(async(_url:string,{body}:{body?:FormData})=>{
+  if(body){
+   await new Promise(resolve=>setTimeout(resolve,15))
+   uploads.push(String(body.get('key')))
+   return Response.json({key:body.get('key')})
+  }
+  return uploads.length?Response.json({hash:'etag'}):{status:612}
+ })
+ const expected={status:200,body:{url:config.STUDIO_QINIU_DOMAIN+archive}}
+ expect(await Promise.all([send(),send(png,undefined,31002)])).toEqual([expected,expected])
+ expect(uploads).toEqual([archive])
+ await apps.pop()!.close()
+ vi.setSystemTime(new Date('2027-04-01T00:00:00Z'))
+ const other=images({...config,STUDIO_QINIU_DOMAIN:'https://new.example.com'})
+ expect((await other(png,lookup,31002)).body.url).toBe('https://new.example.com/'+archive)
+ expect(uploads).toHaveLength(1)
+ const db=new Database(join(dir,'studio.sqlite'),{readonly:true})
+ try{
+  expect(db.prepare('SELECT object_key,uploader_id,bytes,uploaded FROM qiniu_images').all()).toEqual([
+   {object_key:archive,uploader_id:31001,bytes:Buffer.from(png.split(',')[1],'base64').length,uploaded:first}
+  ])
+  expect(db.prepare('SELECT owner_id,first_used,last_used FROM qiniu_usage ORDER BY owner_id').all()).toEqual([
+   {owner_id:31001,first_used:first,last_used:first},{owner_id:31002,first_used:first,last_used:Date.now()}
+  ])
+ }finally{db.close()}
+})
+
+it('跨账号补传沿用首次路径，查询故障不上传，切换空间或目录独立归档',async()=>{
+ const send=images(config)
+ http.mockImplementation(async(_url:string,{body}:{body?:FormData})=>body?Response.json({key:body.get('key')}):{status:612})
+ expect((await send()).body.url).toBe(config.STUDIO_QINIU_DOMAIN+archive)
+ vi.setSystemTime(new Date('2027-04-01T00:00:00Z'))
+ http.mockResolvedValueOnce(new Response('',{status:403}))
+ expect((await send(png,undefined,31002)).status).toBe(502)
+ expect((await send(png,lookup,31002)).body.url).toBeNull()
+ expect((await send(png,undefined,31002)).body.url).toBe(config.STUDIO_QINIU_DOMAIN+archive)
+ for(const change of [{STUDIO_QINIU_BUCKET:'other'},{STUDIO_QINIU_PREFIX:'other'}]){
+  const target=images({...config,...change})
+  expect((await target(png,undefined,31002)).body.url).toBe(config.STUDIO_QINIU_DOMAIN+(change.STUDIO_QINIU_PREFIX||'qingjian')+'/u_002/2027/04/'+hash+'.png')
+ }
+ expect(http.mock.calls.filter(([,init])=>init.body)).toHaveLength(4)
+})
+
+it('上传响应丢失时不计为成功，重启后核实原路径再复用',async()=>{
+ http.mockResolvedValueOnce({status:612}).mockRejectedValueOnce(new Error('connection lost'))
+ expect((await images(config)()).status).toBe(502)
+ await apps.pop()!.close()
+ const db=new Database(join(dir,'studio.sqlite'),{readonly:true})
+ try{
+  expect(db.prepare('SELECT uploaded FROM qiniu_images').pluck().get()).toBeNull()
+  expect(db.prepare('SELECT count(*) FROM qiniu_usage').pluck().get()).toBe(0)
+ }finally{db.close()}
+ vi.setSystemTime(new Date('2027-04-01T00:00:00Z'))
+ http.mockResolvedValueOnce(Response.json({hash:'etag',fsize:68,putTime:17987870000000000}))
+ expect((await images(config)(png,lookup,31002)).body.url).toBe(config.STUDIO_QINIU_DOMAIN+archive)
+ expect(http).toHaveBeenCalledTimes(3)
+ expect(Buffer.from(new URL(http.mock.calls[2][0]).pathname.slice(6),'base64url').toString()).toBe('demo-bucket:'+archive)
 })
