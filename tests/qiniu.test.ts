@@ -48,6 +48,34 @@ it('使用限时、限定对象的七牛凭证和原图上传，只返回绑定�
  expect(Buffer.from(await body.get('file').arrayBuffer()).toString('base64')).toBe(png.split(',')[1])
 })
 
+it('共享空间内查重、上传和复用都限定在指定目录，忽略旧目录的缓存',async()=>{
+ const send=images({...config,STUDIO_QINIU_PREFIX:'tuiwen/'})
+ const key='tuiwen/sha256/'+hash+'.png'
+ const cached=config.STUDIO_QINIU_DOMAIN+'qingjian/2026-01-01/12345678-1234-1234-1234-123456789abc.png'
+ http.mockResolvedValueOnce({status:612}).mockResolvedValueOnce({status:612})
+  .mockResolvedValueOnce(Response.json({key})).mockResolvedValueOnce(Response.json({hash:'etag'}))
+ expect((await send(png,{...lookup,cached})).body.url).toBeNull()
+ const result={status:200,body:{url:config.STUDIO_QINIU_DOMAIN+key}}
+ expect(await send()).toEqual(result)
+ expect(await send(png,lookup)).toEqual(result)
+ expect(http).toHaveBeenCalledTimes(4)
+ for(const i of [0,1,3]){
+  const path=new URL(http.mock.calls[i][0]).pathname
+  expect(Buffer.from(path.slice('/stat/'.length),'base64url').toString()).toBe('demo-bucket:'+key)
+ }
+ const form=http.mock.calls[2][1].body
+ expect(form.get('key')).toBe(key)
+ const policy=form.get('token').split(':')[2]
+ expect(JSON.parse(Buffer.from(policy,'base64url').toString()).scope).toBe('demo-bucket:'+key)
+})
+
+it('拒绝无效的七牛目录，避免写到其他路径',async()=>{
+ for(const prefix of ['/','../other','tuiwen/../other','tuiwen?x','/tuiwen']){
+  expect((await images({...config,STUDIO_QINIU_PREFIX:prefix})()).status).toBe(503)
+ }
+ expect(http).not.toHaveBeenCalled()
+})
+
 it('缺少密钥、域名错误或图片格式不支持时不上传，也不回退到自定义图床',async()=>{
  const cases:Record<string,string>[]=[{STUDIO_QINIU_SECRET_KEY:''},{STUDIO_QINIU_DOMAIN:'http://img.example.com'},{STUDIO_QINIU_DOMAIN:'https://img.example.com/path'},{STUDIO_QINIU_REGION:'https://example.com'}]
  for(const invalid of cases){

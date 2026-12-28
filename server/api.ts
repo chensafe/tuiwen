@@ -17,7 +17,9 @@ const writingLimit=maxPhotos*maxPreviewLength+500000
 
 export function installAPI(app:FastifyInstance,env:Env,store:Store,auth:ReturnType<typeof installAuth>,settings:ReturnType<typeof personalModels>){
  const qiniuEnabled=env.STUDIO_UPLOAD_PROVIDER==='qiniu'
+ const prefix=(env.STUDIO_QINIU_PREFIX||'qingjian').replace(/\/$/,'')
  const target=qiniuEnabled?[env.STUDIO_QINIU_BUCKET,env.STUDIO_QINIU_DOMAIN]:[env.STUDIO_UPLOAD_URL]
+ if(qiniuEnabled&&prefix!=='qingjian')target.push(prefix)
  const imageTarget=createHash('sha256').update(JSON.stringify(target)).digest('hex')
  app.get('/api/studio-config',async req=>{await auth.requireSession(req);return {imageProvider:qiniuEnabled?'qiniu':'custom',imageTarget}})
  for(const route of ['/ai-settings','/images/lookup','/draft','/layout','/images','/material-edit','/recognize-photos']){
@@ -57,9 +59,10 @@ export function installAPI(app:FastifyInstance,env:Env,store:Store,auth:ReturnTy
      const region=env.STUDIO_QINIU_REGION||'z0'
      if(!accessKey||!secretKey||!bucket||!domain)return reply(503,{error:'尚未配置完整七牛云图床信息。'})
      if(!/^[a-z0-9-]+$/.test(region))return reply(503,{error:'请填写七牛云存储区域代码。'})
+     if(!/^[a-zA-Z0-9_-]+$/.test(prefix))return reply(503,{error:'七牛云目录名只支持字母、数字、下划线和短横线。'})
      const parsedDomain=URL.canParse(domain)?new URL(domain):null
      if(!parsedDomain||parsedDomain.protocol!=='https:'||parsedDomain.username||parsedDomain.password||parsedDomain.pathname!=='/'||parsedDomain.search||parsedDomain.hash)return reply(503,{error:'七牛云图片域名必须是无路径、凭据或参数的 HTTPS 地址。'})
-     const qiniu={accessKey,secretKey,bucket,domain:parsedDomain.origin,region}
+     const qiniu={accessKey,secretKey,bucket,domain:parsedDomain.origin,region,prefix}
      if(lookup){
       const {cached}=body,hash=asset?.hash??body.hash,mime=asset?.mime??body.mime
       if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||typeof mime!=='string'||!/^image\/(png|jpeg|webp|gif)$/.test(mime))return reply(400,{error:'图片标识无效。'})
