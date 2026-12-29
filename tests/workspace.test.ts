@@ -8,7 +8,7 @@ import Database from 'better-sqlite3'
 import {createApp} from '../server/app'
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
-const start=(dir:string)=>createApp({STUDIO_DATA_DIR:dir,UNIFIED_AUTH_BASE_URL:'http://auth.example',STUDIO_AI_ALLOWED_ORIGINS:'http://model.example,http://other.example',STUDIO_AI_ENCRYPTION_KEY:'a4'.repeat(32),STUDIO_AI_KEY:'must-not-use',STUDIO_UPLOAD_PROVIDER:'qiniu',STUDIO_QINIU_ACCESS_KEY:'test',STUDIO_QINIU_SECRET_KEY:'test',STUDIO_QINIU_BUCKET:'test',STUDIO_QINIU_DOMAIN:'https://img.example'})
+const start=(dir:string,lan=false)=>createApp({STUDIO_DATA_DIR:dir,STUDIO_AI_ALLOW_LAN:String(lan),UNIFIED_AUTH_BASE_URL:'http://auth.example',STUDIO_AI_ALLOWED_ORIGINS:'http://model.example,http://other.example',STUDIO_AI_ENCRYPTION_KEY:'a4'.repeat(32),STUDIO_AI_KEY:'must-not-use',STUDIO_UPLOAD_PROVIDER:'qiniu',STUDIO_QINIU_ACCESS_KEY:'test',STUDIO_QINIU_SECRET_KEY:'test',STUDIO_QINIU_BUCKET:'test',STUDIO_QINIU_DOMAIN:'https://img.example'})
 let app:FastifyInstance,root:string,dir:string,valid=true
 const fetcher=vi.fn(async (input:URL|string,init?:RequestInit)=>{
  const url=new URL(input)
@@ -135,6 +135,37 @@ it('旧库升级保留私有草稿，同图跨账号只发布一次，草稿引�
   expect(db.prepare('SELECT count(*) FROM qiniu_usage').pluck().get()).toBe(2)
   expect(db.pragma('foreign_key_check')).toEqual([])
  }finally{db.close()}
+})
+
+it('开启内网模型后可直接配置私网 IPv4 和校内域名，仍排除本机和链路本地地址',async()=>{
+ await app.close();app=await start(dir,true)
+ const headers=await session()
+ const save=(url:string,key='test-only')=>app.inject({method:'POST',url:'/api/ai-settings',headers,payload:{action:'save',url,model:'test',key}})
+ for(const url of ['http://10.0.0.10:8000','http://172.16.0.1:11434','https://172.31.255.254:8443','http://192.168.1.20','http://model.lan:8080','http://campus-model:8000']){
+  const r=await save(url)
+  expect(r.statusCode).toBe(200)
+  expect(r.json()).toMatchObject({ready:true,url:url+'/v1/chat/completions'})
+  expect((await save(url,'')).statusCode).toBe(200)
+ }
+ expect((await save('http://10.0.0.20:8000','')).statusCode).toBe(400)
+ for(const url of ['http://localhost:8000','http://127.0.0.1','http://0.0.0.0','http://[::1]','http://169.254.169.254','https://172.32.0.1:8443']){
+  expect((await save(url)).statusCode).toBe(400)
+ }
+})
+
+it('个人模型支持公网 HTTP 基础地址和自定义端口，不跨协议复用密钥',async()=>{
+ const headers=await session()
+ const save=(url:string,key='test-only')=>app.inject({method:'POST',url:'/api/ai-settings',headers,payload:{action:'save',url,model:'test',key}})
+ const saved=await save('http://api.example.com:80')
+ expect(saved.statusCode).toBe(200)
+ expect(saved.json()).toMatchObject({ready:true,url:'http://api.example.com/v1/chat/completions'})
+ expect((await save('https://api.example.com/v1','')).statusCode).toBe(400)
+ expect((await save('https://api.example.com/v1')).statusCode).toBe(200)
+ expect((await save('http://api.example.com/v1','')).statusCode).toBe(400)
+ expect((await save('http://api.example.com:8000/v1/chat/completions')).json()).toMatchObject({ready:true,url:'http://api.example.com:8000/v1/chat/completions'})
+ for(const url of ['http://localhost:8000','http://10.0.0.10:8000','http://169.254.169.254','http://[::1]','ftp://api.example.com','http://user:pass@api.example.com']){
+  expect((await save(url)).statusCode).toBe(400)
+ }
 })
 
 it('个人模型按当前用户调用，密钥不回显、更换地址不能沿用、清除不回退',async()=>{

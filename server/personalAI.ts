@@ -10,23 +10,26 @@ import {AIError,endpoint,type Config} from './ai.js'
 import {HttpError} from './errors.js'
 
 const modelInput=z.object({url:z.string().trim().max(2048),model:z.string().trim().min(1).max(256),key:z.string().trim().max(4096).regex(/^[!-~]*$/)})
-function publicIP(address:string){return ipaddr.IPv4.isValid(address)&&ipaddr.IPv4.parse(address).range()==='unicast'}
+function ipv4Range(address:string){return ipaddr.IPv4.isValid(address)?ipaddr.IPv4.parse(address).range():null}
 export function personalModels(env:Env,store:Store){
  const allowed=new Set((env.STUDIO_AI_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean).map(s=>new URL(s).origin))
+ const lan=env.STUDIO_AI_ALLOW_LAN==='true'
+ const permitted=(address:string)=>{const range=ipv4Range(address);return range==='unicast'||(lan&&range==='private')}
  const key=env.STUDIO_AI_ENCRYPTION_KEY
  if(key&&!/^[a-fA-F0-9]{64}$/.test(key))throw Error('STUDIO_AI_ENCRYPTION_KEY 必须是 64 位十六进制。')
  const agent=new Agent({connect:{lookup(host,_options,callback){
   // Choose only a vetted IPv4 address and use it for this exact connection.
   lookup(host,{all:true,family:4},(err,records)=>{
    if(err)return callback(err,'',4)
-   if(!records.length||records.some(r=>!publicIP(r.address)))return callback(Error('不允许访问此模型地址。'),'',4)
+   if(!records.length||records.some(r=>!permitted(r.address)))return callback(Error('不允许访问此模型地址。'),'',4)
    callback(null,records[0].address,4)
   })
  }},autoSelectFamily:false})
  function target(address:string){
   const url=new URL(endpoint(address)),host=url.hostname.replace(/^\[|\]$/g,'')
   if(allowed.has(url.origin))return url.href
-  if(url.protocol!=='https:'||url.port||!host.includes('.')||(isIP(host)&&!publicIP(host)))throw new AIError('请使用公网 HTTPS 模型接口；校内模型需由部署方配置允许地址。')
+  if(/^localhost\.?$/i.test(host)||(isIP(host)?!permitted(host):(!lan&&!host.includes('.'))))throw new AIError(lan?'请输入可访问的 IPv4 模型地址，不支持本机回环或链路本地地址。':'内网模型需由部署方开启访问或加入允许名单。')
+  if(url.protocol==='https:'&&url.port&&!(lan&&ipv4Range(host)==='private'))throw new AIError('HTTPS 非标准端口请使用内网 IPv4 地址，或由部署方放行该接口。')
   return url.href
  }
  function encryptionKey(){

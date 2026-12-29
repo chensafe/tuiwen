@@ -38,7 +38,7 @@ function SettingsForm({status,close,saved}:{status:Status;close:()=>void;saved:(
   <form className="stack scroller ai-form" onChange={()=>{setTested(false);setError('')}} onSubmit={ev=>{ev.preventDefault();if(!pending)void request('save')}}>
    <small>使用兼容 OpenAI Chat Completions 且支持 JSON 输出的服务。</small>
    <label>API 地址<input className="field" required type="url" value={url} disabled={!!pending} onChange={ev=>setUrl(ev.target.value)} placeholder="https://api.example.com/v1" spellCheck={false}/>
-    <small>公网接口须使用 HTTPS；校内接口使用部署方允许的地址。填写基础地址或完整的 /chat/completions 地址。</small>
+    <small>支持 HTTP 和 HTTPS，填写基础地址（如 http://10.0.0.10:8000/v1）或完整的 /chat/completions 地址。内网模型需要工作台服务器能访问。</small>
     {/^http:/i.test(url.trim())&&<small role="alert">HTTP 会明文传输密钥、稿件和你允许 AI 查看的图片。请仅在可信网络中使用，优先选择 HTTPS。</small>}
    </label>
    <label>模型名称<input className="field" required value={model} disabled={!!pending} onChange={ev=>setModel(ev.target.value)} placeholder="填写服务商提供的模型 ID" spellCheck={false}/></label>
